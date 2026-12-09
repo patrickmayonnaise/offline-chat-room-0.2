@@ -133,10 +133,6 @@ function sendHostAction(action, payload = {}) {
   if (socket) socket.emit("host_action", { roomId, hostToken, action, payload });
 }
 
-function sendVoteSkip() {
-  if (socket) socket.emit("vote_skip", { roomId });
-}
-
 function connectChannel() {
   sendHostAction("connect_channel", { channel: document.getElementById("channelInput").value });
 }
@@ -230,13 +226,13 @@ function mountPlayer(url, state) {
   const host = window.location.hostname || "localhost";
 
   const directUrl = state.current && state.current.directUrl;
-  if (directUrl || /\.(mp4|webm|ogg)(\?.*)?\$/i.test(url)) {
+  if (directUrl || /\.(mp4|webm|ogg)(\?.*)?$/i.test(url)) {
     container.innerHTML = '<video id="directMedia" style="max-width:100%;max-height:100%;" src="' + escapeHtml(directUrl || url) + '" controls autoplay></video>';
     attachDirectMediaSync(state);
     return;
   }
 
-  if (/\.(mp3|wav|m4a)(\?.*)?\$/i.test(url)) {
+  if (/\.(mp3|wav|m4a)(\?.*)?$/i.test(url)) {
     container.innerHTML = '<audio id="directMedia" style="width:80%;max-width:500px;" src="' + escapeHtml(url) + '" controls autoplay></audio>';
     attachDirectMediaSync(state);
     return;
@@ -330,7 +326,7 @@ function mountPlayer(url, state) {
     return;
   }
 
-  const live = url.match(/twitch\.tv\/([a-zA-Z0-9_]+)(?:\/?(?:\?.*)?)\$/);
+  const live = url.match(/twitch\.tv\/([a-zA-Z0-9_]+)(?:\/?(?:\?.*)?)$/);
   if (live) {
     const src = "https://player.twitch.tv/?channel=" + live[1] + "&parent=" + host + "&autoplay=true";
     container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allowfullscreen></iframe>';
@@ -417,7 +413,6 @@ function renderState(state) {
   document.getElementById("autoplayBtn").textContent = "Autoplay: " + (state.autoplay ? "ON" : "OFF");
   const threshold = state.skipThreshold || state.settings.skipAfterVotes;
   document.getElementById("voteSkipBadge").textContent = state.current ? state.skipVotesCount + "/" + threshold : "0/0";
-  document.getElementById("voteSkipBtn").classList.toggle("hidden", !(state.current && state.settings.allowVoteSkip));
   document.getElementById("queueCount").textContent = state.playlist.length;
   renderList();
 }
