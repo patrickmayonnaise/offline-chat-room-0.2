@@ -1,0 +1,364 @@
+const params = new URLSearchParams(window.location.search);
+let roomId = params.get("room");
+let hostToken = roomId ? (localStorage.getItem("host_" + roomId) || "") : "";
+let isHost = false;
+let activeTab = "playlist";
+let currentState = null;
+
+let ytPlayer = null;
+let ytSyncTimer = null;
+let pendingYtInit = null;
+let directMediaEl = null;
+
+const socket = typeof io !== "undefined" ? io() : null;
+if (roomId && socket) socket.emit("join_room", { roomId, hostToken });
+
+if (socket) {
+  socket.on("error_msg", (msg) => {
+    const err = document.getElementById("landingError");
+    err.textContent = msg;
+    err.classList.remove("hidden");
+  });
+
+  socket.on("joined", ({ isHost: hostFlag, state }) => {
+    document.getElementById("landingScreen").classList.add("hidden");
+    document.getElementById("roomApp").classList.remove("hidden");
+    isHost = hostFlag;
+    document.getElementById("roomBadge").textContent = "Room: " + roomId + (isHost ? " (Host)" : " (Viewer)");
+    document.getElementById("shareUrlInput").value = window.location.href;
+    if (isHost) {
+      document.getElementById("channelConnectBox").classList.remove("hidden");
+      document.getElementById("manualAddBox").classList.remove("hidden");
+      document.getElementById("settingsBtn").classList.remove("hidden");
+      document.getElementById("hostControls").classList.remove("hidden");
+    }
+    renderState(state);
+  });
+
+  socket.on("room_state", (state) => renderState(state));
+
+  socket.on("playback_sync", ({ isPlaying, currentTime }) => {
+    if (isHost) return;
+    applyRemoteSync(isPlaying, currentTime);
+  });
+}
+
+window.onYouTubeIframeAPIReady = function () {
+  if (pendingYtInit) {
+    const fn = pendingYtInit;
+    pendingYtInit = null;
+    fn();
+  }
+};
+
+function emitSync(isPlaying, currentTime) {
+  if (!isHost || !socket) return;
+  socket.emit("sync_playback", { roomId, hostToken, isPlaying, currentTime });
+}
+
+function applyRemoteSync(isPlaying, currentTime) {
+  if (ytPlayer && typeof ytPlayer.getCurrentTime === "function") {
+    const diff = Math.abs((ytPlayer.getCurrentTime() || 0) - currentTime);
+    if (diff > 1.5) ytPlayer.seekTo(currentTime, true);
+    if (isPlaying) ytPlayer.playVideo();
+    else ytPlayer.pauseVideo();
+    return;
+  }
+  if (directMediaEl) {
+    if (Math.abs(directMediaEl.currentTime - currentTime) > 1.0) {
+      directMediaEl.currentTime = currentTime;
+    }
+    if (isPlaying) directMediaEl.play().catch(() => {});
+    else directMediaEl.pause();
+  }
+}
+
+function cleanupPlayers() {
+  if (ytSyncTimer) {
+    clearInterval(ytSyncTimer);
+    ytSyncTimer = null;
+  }
+  pendingYtInit = null;
+  if (ytPlayer && typeof ytPlayer.destroy === "function") {
+    ytPlayer.destroy();
+  }
+  ytPlayer = null;
+  directMediaEl = null;
+}
+
+function sendHostAction(action, payload = {}) {
+  if (socket) socket.emit("host_action", { roomId, hostToken, action, payload });
+}
+
+function connectChannel() {
+  sendHostAction("connect_channel", { channel: document.getElementById("channelInput").value });
+}
+
+function addManualLink() {
+  const input = document.getElementById("manualLinkInput");
+  if (input.value.trim()) {
+    sendHostAction("add_link", { url: input.value.trim() });
+    input.value = "";
+  }
+}
+
+function copyRoomLink() {
+  navigator.clipboard.writeText(window.location.href);
+}
+
+function toggleSettings(show) {
+  if (show && currentState && currentState.settings) {
+    const s = currentState.settings;
+    const p = s.platforms || {};
+    for (const key of Object.keys(p)) {
+      const el = document.getElementById("plat_" + key);
+      if (el) el.checked = Boolean(p[key]);
+    }
+    document.getElementById("set_maxDur").value = s.maxPlaylistDuration ?? 0;
+    document.getElementById("set_maxLen").value = s.maxItemLength ?? 10;
+    document.getElementById("set_maxSize").value = s.maxPlaylistSize ?? 0;
+    document.getElementById("set_req1").value = s.reqCmd1 ?? "!request";
+    document.getElementById("set_req2").value = s.reqCmd2 ?? "!r";
+    document.getElementById("set_anyLink").checked = Boolean(s.anyLinkInChat);
+    document.getElementById("set_allowVoteSkip").checked = Boolean(s.allowVoteSkip);
+    document.getElementById("set_skip1").value = s.skipCmd1 ?? "!voteskip";
+    document.getElementById("set_skip2").value = s.skipCmd2 ?? "!vs";
+    document.getElementById("set_skipVotes").value = s.skipAfterVotes ?? 7;
+  }
+  document.getElementById("settingsModal").classList.toggle("hidden", !show);
+}
+
+function switchTab(tab) {
+  activeTab = tab;
+  document.getElementById("tabPlaylist").classList.toggle("active", tab === "playlist");
+  document.getElementById("tabHistory").classList.toggle("active", tab === "history");
+  renderList();
+}
+
+function saveSettings() {
+  sendHostAction("update_settings", {
+    platforms: {
+      streamable: document.getElementById("plat_streamable").checked,
+      tiktok: document.getElementById("plat_tiktok").checked,
+      vimeo: document.getElementById("plat_vimeo").checked,
+      twitchClips: document.getElementById("plat_twitchClips").checked,
+      twitchLive: document.getElementById("plat_twitchLive").checked,
+      twitchVods: document.getElementById("plat_twitchVods").checked,
+      youtubeLive: document.getElementById("plat_youtubeLive").checked,
+      youtubeShorts: document.getElementById("plat_youtubeShorts").checked,
+      youtubeVideos: document.getElementById("plat_youtubeVideos").checked,
+      directAudio: document.getElementById("plat_directAudio").checked,
+      directVideo: document.getElementById("plat_directVideo").checked,
+    },
+    maxPlaylistDuration: Number(document.getElementById("set_maxDur").value),
+    maxItemLength: Number(document.getElementById("set_maxLen").value),
+    maxPlaylistSize: Number(document.getElementById("set_maxSize").value),
+    reqCmd1: document.getElementById("set_req1").value,
+    reqCmd2: document.getElementById("set_req2").value,
+    anyLinkInChat: document.getElementById("set_anyLink").checked,
+    allowVoteSkip: document.getElementById("set_allowVoteSkip").checked,
+    skipCmd1: document.getElementById("set_skip1").value,
+    skipCmd2: document.getElementById("set_skip2").value,
+    skipAfterVotes: Number(document.getElementById("set_skipVotes").value),
+  });
+  toggleSettings(false);
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function getYouTubeId(url) {
+  const m = (url || "").match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+  return m ? m[1] : null;
+}
+
+function mountPlayer(url, state) {
+  cleanupPlayers();
+  const container = document.getElementById("playerContainer");
+  const host = window.location.hostname || "localhost";
+
+  const directUrl = state.current && state.current.directUrl;
+  if (directUrl || /\.(mp4|webm|ogg)(\?.*)?$/i.test(url)) {
+    container.innerHTML = '<video id="directMedia" style="max-width:100%;max-height:100%;" src="' + escapeHtml(directUrl || url) + '" controls autoplay></video>';
+    attachDirectMediaSync(state);
+    return;
+  }
+
+  if (/\.(mp3|wav|m4a)(\?.*)?$/i.test(url)) {
+    container.innerHTML = '<audio id="directMedia" style="width:80%;max-width:500px;" src="' + escapeHtml(url) + '" controls autoplay></audio>';
+    attachDirectMediaSync(state);
+    return;
+  }
+
+  const ytId = getYouTubeId(url);
+  if (ytId) {
+    const watchUrl = "https://www.youtube.com/watch?v=" + ytId;
+    container.innerHTML =
+      '<div style="width:100%;height:100%;display:flex;flex-direction:column;">' +
+      '<div id="ytPlayerMount" style="flex:1;width:100%;"></div>' +
+      '<div style="background:#202225;padding:6px 12px;font-size:12px;display:flex;justify-content:space-between;align-items:center;">' +
+      '<span style="color:#9ca3af;">Playing via YouTube Sync</span>' +
+      '<a href="' + watchUrl + '" target="_blank" style="color:#60a5fa;font-weight:600;">Open on YouTube ↗</a>' +
+      '</div></div>';
+
+    const initYt = () => {
+      const startSec = Math.floor(state.currentTime || 0);
+      ytPlayer = new YT.Player("ytPlayerMount", {
+        videoId: ytId,
+        playerVars: { autoplay: state.isPlaying ? 1 : 0, rel: 0, start: startSec },
+        events: {
+          onReady: (e) => {
+            if (!isHost) {
+              if (state.currentTime > 1) e.target.seekTo(state.currentTime, true);
+              if (state.isPlaying) e.target.playVideo();
+              else e.target.pauseVideo();
+            } else {
+              let lastTime = e.target.getCurrentTime() || 0;
+              ytSyncTimer = setInterval(() => {
+                if (!ytPlayer || typeof ytPlayer.getCurrentTime !== "function") return;
+                const nowTime = ytPlayer.getCurrentTime() || 0;
+                const playerState = ytPlayer.getPlayerState();
+                const playing = playerState === YT.PlayerState.PLAYING;
+                const expectedDelta = playing ? 0.5 : 0;
+                if (Math.abs((nowTime - lastTime) - expectedDelta) > 1.5) {
+                  emitSync(playing, nowTime);
+                }
+                lastTime = nowTime;
+              }, 500);
+            }
+          },
+          onStateChange: (e) => {
+            if (!isHost) return;
+            if (e.data === YT.PlayerState.PLAYING) {
+              emitSync(true, e.target.getCurrentTime());
+            } else if (e.data === YT.PlayerState.PAUSED) {
+              emitSync(false, e.target.getCurrentTime());
+            } else if (e.data === YT.PlayerState.ENDED) {
+              sendHostAction("skip_next");
+            }
+          },
+        },
+      });
+    };
+
+    if (window.YT && window.YT.Player) initYt();
+    else pendingYtInit = initYt;
+    return;
+  }
+
+  const clip = url.match(/(?:clips\.twitch\.tv\/|twitch\.tv\/[^/]+\/clip\/)([a-zA-Z0-9_-]+)/);
+  if (clip) {
+    const src = "https://clips.twitch.tv/embed?clip=" + clip[1] + "&parent=" + host + "&autoplay=true";
+    container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allowfullscreen></iframe>';
+    return;
+  }
+
+  const vod = url.match(/twitch\.tv\/videos\/(\d+)/);
+  if (vod) {
+    const src = "https://player.twitch.tv/?video=" + vod[1] + "&parent=" + host + "&autoplay=true";
+    container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allowfullscreen></iframe>';
+    return;
+  }
+
+  const live = url.match(/twitch\.tv\/([a-zA-Z0-9_]+)(?:\/?(?:\?.*)?)$/);
+  if (live) {
+    const src = "https://player.twitch.tv/?channel=" + live[1] + "&parent=" + host + "&autoplay=true";
+    container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allowfullscreen></iframe>';
+    return;
+  }
+
+  const streamable = url.match(/streamable\.com\/(?:e\/)?([a-zA-Z0-9]+)/);
+  if (streamable) {
+    const src = "https://streamable.com/e/" + streamable[1] + "?autoplay=1";
+    container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allowfullscreen></iframe>';
+    return;
+  }
+
+  const vimeo = url.match(/vimeo\.com\/(\d+)/);
+  if (vimeo) {
+    const src = "https://player.vimeo.com/video/" + vimeo[1] + "?autoplay=1";
+    container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allow="autoplay; fullscreen" allowfullscreen></iframe>';
+    return;
+  }
+
+  const tiktok = url.match(/tiktok\.com\/@[^/]+\/video\/(\d+)/);
+  if (tiktok) {
+    const src = "https://www.tiktok.com/embed/v2/" + tiktok[1];
+    container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allowfullscreen></iframe>';
+    return;
+  }
+
+  container.innerHTML = '<div style="text-align:center;"><p style="margin-bottom:8px;">Unsupported format:</p><a href="' + escapeHtml(url) + '" target="_blank" style="color:#60a5fa;">' + escapeHtml(url) + '</a></div>';
+}
+
+function attachDirectMediaSync(state) {
+  directMediaEl = document.getElementById("directMedia");
+  if (!directMediaEl) return;
+  directMediaEl.currentTime = state.currentTime || 0;
+  if (!state.isPlaying) directMediaEl.pause();
+
+  if (isHost) {
+    directMediaEl.onplay = () => emitSync(true, directMediaEl.currentTime);
+    directMediaEl.onpause = () => emitSync(false, directMediaEl.currentTime);
+    directMediaEl.onseeked = () => emitSync(!directMediaEl.paused, directMediaEl.currentTime);
+    directMediaEl.onended = () => sendHostAction("skip_next");
+  }
+}
+
+function renderState(state) {
+  const prevId = currentState && currentState.current ? currentState.current.id : null;
+  currentState = state;
+  const badge = document.getElementById("statusBadge");
+  badge.textContent = state.connected ? "Connected: #" + state.channel : "Not connected :(";
+  badge.className = state.connected ? "badge green" : "badge red";
+  const empty = document.getElementById("emptyState");
+  const player = document.getElementById("playerContainer");
+
+  if (state.current) {
+    empty.classList.add("hidden");
+    player.classList.remove("hidden");
+    document.getElementById("nowPlayingText").textContent = state.current.title;
+    document.getElementById("requestedByText").textContent = state.current.requestedBy;
+    if (prevId !== state.current.id) mountPlayer(state.current.url, state);
+  } else {
+    cleanupPlayers();
+    empty.classList.remove("hidden");
+    player.classList.add("hidden");
+    player.innerHTML = "";
+    document.getElementById("nowPlayingText").textContent = "Nothing";
+    document.getElementById("requestedByText").textContent = "No one";
+  }
+
+  document.getElementById("openToggleBtn").textContent = state.isOpen ? "Open Playlist" : "Closed Playlist";
+  document.getElementById("autoplayBtn").textContent = "Autoplay: " + (state.autoplay ? "ON" : "OFF");
+  document.getElementById("voteSkipBadge").textContent = state.current ? "Skip votes: " + state.skipVotesCount + "/" + state.settings.skipAfterVotes : "";
+  document.getElementById("queueCount").textContent = state.playlist.length;
+  renderList();
+}
+
+function renderList() {
+  if (!currentState) return;
+  const items = activeTab === "playlist" ? currentState.playlist : currentState.history;
+  const container = document.getElementById("listContainer");
+  if (!items.length) {
+    container.innerHTML = '<div style="color:#6b7280;text-align:center;margin-top:24px;">Empty</div>';
+    return;
+  }
+  container.innerHTML = items.map((item, idx) => {
+    const ytId = getYouTubeId(item.url);
+    const thumbUrl = item.thumbnail || (ytId ? "https://i.ytimg.com/vi/" + ytId + "/mqdefault.jpg" : "");
+    const thumb = thumbUrl
+      ? '<img src="' + escapeHtml(thumbUrl) + '" style="width:80px;height:45px;object-fit:cover;border-radius:4px;flex-shrink:0;background:#18191c;" />'
+      : '<div style="width:80px;height:45px;border-radius:4px;flex-shrink:0;background:#18191c;display:flex;align-items:center;justify-content:center;color:#9ca3af;font-size:16px;">▶</div>';
+    return '<div class="item">' + thumb +
+      '<div style="min-width:0;flex:1;">' +
+      '<div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (idx + 1) + '. ' + escapeHtml(item.title) + '</div>' +
+      '<div style="font-size:11px;color:#9ca3af;margin-top:3px;">Requested by <span style="color:#d1d5db;">' + escapeHtml(item.requestedBy) + '</span></div>' +
+      '</div></div>';
+  }).join("");
+}

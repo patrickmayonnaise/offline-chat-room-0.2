@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Playlist Room</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; }
+    body { background: #18191c; color: #fff; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+    .hidden { display: none !important; }
+    button { cursor: pointer; border: none; border-radius: 5px; color: #fff; font-weight: 600; padding: 7px 12px; }
+    input[type="text"], input[type="number"] { background: #2f3136; color: #fff; border: 1px solid #40444b; border-radius: 5px; padding: 7px 10px; outline: none; }
+    #landingScreen { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; text-align: center; }
+    .card { background: #202225; padding: 24px; border-radius: 10px; border: 1px solid #2f3136; width: 350px; display: flex; flex-direction: column; gap: 12px; }
+    .btn-blue { background: #2563eb; } .btn-purple { background: #9333ea; } .btn-gray { background: #374151; }
+    .btn-yellow { background: #ca8a04; color: #000; } .btn-green { background: #16a34a; }
+    #roomApp { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    header, footer { height: 52px; background: #202225; border-bottom: 1px solid #2f3136; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; }
+    footer { border-top: 1px solid #2f3136; border-bottom: none; font-size: 13px; }
+    .row { display: flex; align-items: center; gap: 10px; }
+    .badge { padding: 4px 10px; border-radius: 5px; font-size: 13px; font-weight: 600; }
+    .red { background: #dc2626; } .green { background: #16a34a; }
+    main { flex: 1; display: flex; overflow: hidden; }
+    .player { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; padding: 16px; }
+    code { background: #2f3136; color: #4ade80; padding: 3px 7px; border-radius: 4px; }
+    aside { width: 320px; background: #202225; border-left: 1px solid #2f3136; display: flex; flex-direction: column; }
+    .side-top { padding: 12px; border-bottom: 1px solid #2f3136; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+    .tabs { display: flex; border-bottom: 1px solid #2f3136; }
+    .tab { flex: 1; background: transparent; color: #9ca3af; border-radius: 0; }
+    .tab.active { color: #60a5fa; border-bottom: 2px solid #3b82f6; }
+    #listContainer { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .item { background: #2f3136; padding: 8px; border-radius: 5px; font-size: 13px; display: flex; gap: 10px; align-items: center; }
+    #settingsModal { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: flex; align-items: center; justify-content: center; z-index: 50; }
+    .modal { background: #202225; width: 500px; max-height: 85vh; overflow-y: auto; border-radius: 8px; padding: 20px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+    .box { background: #18191c; padding: 12px; border-radius: 6px; display: flex; flex-direction: column; gap: 8px; }
+    .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  </style>
+</head>
+<body>
+  <div id="landingScreen">
+    <h1 style="color:#facc15;font-size:34px;">Playlist Watch Party</h1>
+    <p style="color:#b9bbbe;">Create a synced watch room and connect any Twitch chat to queue videos with <code>!request</code> or <code>!r</code>.</p>
+    <div class="card">
+      <input id="customRoomInput" type="text" placeholder="Optional room name (e.g. dumb)" />
+      <button id="createRoomBtn" class="btn-blue" style="padding:12px;font-size:15px;">+ Create Room</button>
+    </div>
+    <p id="landingError" style="color:#f87171;" class="hidden"></p>
+  </div>
+  <div id="roomApp" class="hidden">
+    <header>
+      <div class="row">
+        <a href="/" style="color:#facc15;font-weight:700;font-size:18px;text-decoration:none;">Playlist</a>
+        <span id="roomBadge" style="background:#2f3136;padding:3px 8px;border-radius:4px;font-size:12px;"></span>
+      </div>
+      <div class="row">
+        <span id="statusBadge" class="badge red">Not connected :(</span>
+        <div id="channelConnectBox" class="hidden row">
+          <input id="channelInput" type="text" placeholder="Twitch channel name..." />
+          <button class="btn-purple" onclick="connectChannel()">Connect</button>
+        </div>
+      </div>
+    </header>
+    <main>
+      <section class="player">
+        <div id="emptyState">
+          <h1 style="font-size:44px;font-weight:300;margin-bottom:14px;">Nothing here</h1>
+          <p style="font-size:24px;color:#d1d5db;">Request something using <code>!request [link]</code> or <code>!r [link]</code></p>
+        </div>
+        <div id="playerContainer" class="hidden" style="width:100%;height:100%;"></div>
+      </section>
+      <aside>
+        <div class="side-top">
+          <p>Add songs or videos using <code>!request [link]</code> or <code>!r [link]</code></p>
+          <div id="manualAddBox" class="hidden row">
+            <input id="manualLinkInput" type="text" placeholder="Link" style="flex:1;" />
+            <button class="btn-gray" onclick="addManualLink()">+ Add</button>
+          </div>
+        </div>
+        <div class="tabs">
+          <button id="tabPlaylist" class="tab active" onclick="switchTab('playlist')">Playlist (<span id="queueCount">0</span>)</button>
+          <button id="tabHistory" class="tab" onclick="switchTab('history')">History</button>
+        </div>
+        <div id="listContainer"></div>
+      </aside>
+    </main>
+    <footer>
+      <div class="row">
+        <button id="settingsBtn" class="hidden btn-blue" onclick="toggleSettings(true)">⚙ Settings</button>
+        <div class="row" style="background:#2f3136;padding:3px 6px;border-radius:5px;">
+          <input id="shareUrlInput" readonly style="border:none;width:160px;font-size:12px;padding:2px;" />
+          <button class="btn-yellow" style="padding:3px 8px;font-size:11px;" onclick="copyRoomLink()">Copy</button>
+        </div>
+        <div><div style="font-size:11px;color:#9ca3af;">Now playing</div><div id="nowPlayingText" style="font-weight:600;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Nothing</div></div>
+        <div><div style="font-size:11px;color:#9ca3af;">Requested by</div><div id="requestedByText" style="font-weight:600;">No one</div></div>
+      </div>
+      <div id="hostControls" class="hidden row">
+        <span id="voteSkipBadge" style="font-size:12px;color:#9ca3af;"></span>
+        <button class="btn-yellow" onclick="sendHostAction('clear_playlist')">Clear playlist</button>
+        <button id="openToggleBtn" class="btn-green" onclick="sendHostAction('toggle_open')">Open Playlist</button>
+        <button id="autoplayBtn" class="btn-gray" onclick="sendHostAction('toggle_autoplay')">Autoplay: ON</button>
+        <button class="btn-gray" onclick="sendHostAction('skip_next')">⏭ Skip</button>
+      </div>
+    </footer>
+  </div>
+
+  <div id="settingsModal" class="hidden">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;"><h3>⚙ Settings</h3><button class="btn-gray" onclick="toggleSettings(false)">✕</button></div>
+      <div class="box">
+        <strong>Enabled Platforms</strong>
+        <div class="grid3">
+          <label><input type="checkbox" id="plat_streamable" checked> Streamable</label>
+          <label><input type="checkbox" id="plat_tiktok" checked> TikTok</label>
+          <label><input type="checkbox" id="plat_vimeo" checked> Vimeo</label>
+          <label><input type="checkbox" id="plat_twitchClips" checked> Twitch Clips</label>
+          <label><input type="checkbox" id="plat_twitchLive" checked> Twitch Live</label>
+          <label><input type="checkbox" id="plat_twitchVods" checked> Twitch VODs</label>
+          <label><input type="checkbox" id="plat_youtubeLive" checked> YT Live</label>
+          <label><input type="checkbox" id="plat_youtubeShorts" checked> YT Shorts</label>
+          <label><input type="checkbox" id="plat_youtubeVideos" checked> YT Videos</label>
+          <label><input type="checkbox" id="plat_directAudio"> Direct Audio</label>
+          <label><input type="checkbox" id="plat_directVideo"> Direct Video</label>
+        </div>
+      </div>
+      <div class="box">
+        <strong>Playlist limits</strong>
+        <div style="display:flex;justify-content:space-between;"><span>Max playlist duration (mins, 0 = Unlim)</span><input id="set_maxDur" type="number" value="0" style="width:70px;" /></div>
+        <div style="display:flex;justify-content:space-between;"><span>Max song/video length (mins)</span><input id="set_maxLen" type="number" value="10" style="width:70px;" /></div>
+        <div style="display:flex;justify-content:space-between;"><span>Max playlist size (0 = Unlim)</span><input id="set_maxSize" type="number" value="0" style="width:70px;" /></div>
+      </div>
+      <div class="box">
+        <strong>Chat Commands</strong>
+        <div class="row"><input id="set_req1" type="text" value="!request" style="width:50%;" /><input id="set_req2" type="text" value="!r" style="width:50%;" /></div>
+        <label><input type="checkbox" id="set_anyLink"> Add any supported link in chat to the playlist</label>
+        <label><input type="checkbox" id="set_allowVoteSkip" checked> Allow viewers to vote skip</label>
+        <div class="row"><input id="set_skip1" type="text" value="!voteskip" style="width:50%;" /><input id="set_skip2" type="text" value="!vs" style="width:50%;" /></div>
+        <div style="display:flex;justify-content:space-between;"><span>Skip after votes</span><input id="set_skipVotes" type="number" value="7" style="width:70px;" /></div>
+      </div>
+      <button class="btn-blue" onclick="saveSettings()">Save Settings</button>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    document.getElementById("createRoomBtn").onclick = async function () {
+      const customName = document.getElementById("customRoomInput").value;
+      const res = await fetch("/api/create-room", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ customName }),
+      });
+      const data = await res.json();
+      localStorage.setItem("host_" + data.roomId, data.hostToken);
+      window.location.href = "/?room=" + data.roomId;
+    };
+  </script>
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
