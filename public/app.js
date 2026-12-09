@@ -9,6 +9,11 @@ let ytPlayer = null;
 let ytSyncTimer = null;
 let pendingYtInit = null;
 let directMediaEl = null;
+let userHasInteracted = false;
+
+document.addEventListener("click", () => {
+  userHasInteracted = true;
+}, { once: true });
 
 const socket = typeof io !== "undefined" ? io() : null;
 if (roomId && socket) socket.emit("join_room", { roomId, hostToken });
@@ -51,6 +56,23 @@ window.onYouTubeIframeAPIReady = function () {
   }
 };
 
+function showUnmutePrompt(onUnmute) {
+  const container = document.getElementById("playerContainer");
+  if (!container || document.getElementById("unmuteBtn")) return;
+  container.style.position = "relative";
+  const btn = document.createElement("button");
+  btn.id = "unmuteBtn";
+  btn.textContent = "🔇 Click to Unmute";
+  btn.style.cssText =
+    "position:absolute;top:16px;left:50%;transform:translateX(-50%);z-index:20;background:#dc2626;color:#fff;padding:10px 18px;border-radius:8px;font-size:14px;box-shadow:0 4px 12px rgba(0,0,0,0.5);";
+  btn.onclick = () => {
+    userHasInteracted = true;
+    onUnmute();
+    btn.remove();
+  };
+  container.appendChild(btn);
+}
+
 function emitSync(isPlaying, currentTime) {
   if (!isHost || !socket) return;
   socket.emit("sync_playback", { roomId, hostToken, isPlaying, currentTime });
@@ -60,16 +82,37 @@ function applyRemoteSync(isPlaying, currentTime) {
   if (ytPlayer && typeof ytPlayer.getCurrentTime === "function") {
     const diff = Math.abs((ytPlayer.getCurrentTime() || 0) - currentTime);
     if (diff > 1.5) ytPlayer.seekTo(currentTime, true);
-    if (isPlaying) ytPlayer.playVideo();
-    else ytPlayer.pauseVideo();
+    if (isPlaying) {
+      if (!userHasInteracted) {
+        ytPlayer.mute();
+        showUnmutePrompt(() => {
+          if (ytPlayer) {
+            ytPlayer.unMute();
+            ytPlayer.setVolume(100);
+          }
+        });
+      }
+      ytPlayer.playVideo();
+    } else {
+      ytPlayer.pauseVideo();
+    }
     return;
   }
   if (directMediaEl) {
     if (Math.abs(directMediaEl.currentTime - currentTime) > 1.0) {
       directMediaEl.currentTime = currentTime;
     }
-    if (isPlaying) directMediaEl.play().catch(() => {});
-    else directMediaEl.pause();
+    if (isPlaying) {
+      directMediaEl.play().catch(() => {
+        directMediaEl.muted = true;
+        directMediaEl.play().catch(() => {});
+        showUnmutePrompt(() => {
+          if (directMediaEl) directMediaEl.muted = false;
+        });
+      });
+    } else {
+      directMediaEl.pause();
+    }
   }
 }
 
@@ -88,6 +131,10 @@ function cleanupPlayers() {
 
 function sendHostAction(action, payload = {}) {
   if (socket) socket.emit("host_action", { roomId, hostToken, action, payload });
+}
+
+function sendVoteSkip() {
+  if (socket) socket.emit("vote_skip", { roomId });
 }
 
 function connectChannel() {
@@ -114,9 +161,8 @@ function toggleSettings(show) {
       const el = document.getElementById("plat_" + key);
       if (el) el.checked = Boolean(p[key]);
     }
-    document.getElementById("set_maxDur").value = s.maxPlaylistDuration ?? 0;
-    document.getElementById("set_maxLen").value = s.maxItemLength ?? 10;
     document.getElementById("set_maxSize").value = s.maxPlaylistSize ?? 0;
+    document.getElementById("set_maxSkips").value = s.maxSkipsPerUser ?? 0;
     document.getElementById("set_req1").value = s.reqCmd1 ?? "!request";
     document.getElementById("set_req2").value = s.reqCmd2 ?? "!r";
     document.getElementById("set_anyLink").checked = Boolean(s.anyLinkInChat);
@@ -124,6 +170,7 @@ function toggleSettings(show) {
     document.getElementById("set_skip1").value = s.skipCmd1 ?? "!voteskip";
     document.getElementById("set_skip2").value = s.skipCmd2 ?? "!vs";
     document.getElementById("set_skipVotes").value = s.skipAfterVotes ?? 7;
+    document.getElementById("set_skipPercent").value = s.skipVotePercent ?? 50;
   }
   document.getElementById("settingsModal").classList.toggle("hidden", !show);
 }
@@ -150,9 +197,8 @@ function saveSettings() {
       directAudio: document.getElementById("plat_directAudio").checked,
       directVideo: document.getElementById("plat_directVideo").checked,
     },
-    maxPlaylistDuration: Number(document.getElementById("set_maxDur").value),
-    maxItemLength: Number(document.getElementById("set_maxLen").value),
     maxPlaylistSize: Number(document.getElementById("set_maxSize").value),
+    maxSkipsPerUser: Number(document.getElementById("set_maxSkips").value),
     reqCmd1: document.getElementById("set_req1").value,
     reqCmd2: document.getElementById("set_req2").value,
     anyLinkInChat: document.getElementById("set_anyLink").checked,
@@ -160,6 +206,7 @@ function saveSettings() {
     skipCmd1: document.getElementById("set_skip1").value,
     skipCmd2: document.getElementById("set_skip2").value,
     skipAfterVotes: Number(document.getElementById("set_skipVotes").value),
+    skipVotePercent: Number(document.getElementById("set_skipPercent").value),
   });
   toggleSettings(false);
 }
@@ -183,13 +230,13 @@ function mountPlayer(url, state) {
   const host = window.location.hostname || "localhost";
 
   const directUrl = state.current && state.current.directUrl;
-  if (directUrl || /\.(mp4|webm|ogg)(\?.*)?$/i.test(url)) {
+  if (directUrl || /\.(mp4|webm|ogg)(\?.*)?\$/i.test(url)) {
     container.innerHTML = '<video id="directMedia" style="max-width:100%;max-height:100%;" src="' + escapeHtml(directUrl || url) + '" controls autoplay></video>';
     attachDirectMediaSync(state);
     return;
   }
 
-  if (/\.(mp3|wav|m4a)(\?.*)?$/i.test(url)) {
+  if (/\.(mp3|wav|m4a)(\?.*)?\$/i.test(url)) {
     container.innerHTML = '<audio id="directMedia" style="width:80%;max-width:500px;" src="' + escapeHtml(url) + '" controls autoplay></audio>';
     attachDirectMediaSync(state);
     return;
@@ -208,15 +255,33 @@ function mountPlayer(url, state) {
 
     const initYt = () => {
       const startSec = Math.floor(state.currentTime || 0);
+      const shouldStartMuted = !isHost && !userHasInteracted;
       ytPlayer = new YT.Player("ytPlayerMount", {
         videoId: ytId,
-        playerVars: { autoplay: state.isPlaying ? 1 : 0, rel: 0, start: startSec },
+        playerVars: {
+          autoplay: state.isPlaying ? 1 : 0,
+          mute: shouldStartMuted ? 1 : 0,
+          rel: 0,
+          start: startSec,
+        },
         events: {
           onReady: (e) => {
             if (!isHost) {
               if (state.currentTime > 1) e.target.seekTo(state.currentTime, true);
-              if (state.isPlaying) e.target.playVideo();
-              else e.target.pauseVideo();
+              if (state.isPlaying) {
+                if (shouldStartMuted) {
+                  e.target.mute();
+                  showUnmutePrompt(() => {
+                    if (ytPlayer) {
+                      ytPlayer.unMute();
+                      ytPlayer.setVolume(100);
+                    }
+                  });
+                }
+                e.target.playVideo();
+              } else {
+                e.target.pauseVideo();
+              }
             } else {
               let lastTime = e.target.getCurrentTime() || 0;
               ytSyncTimer = setInterval(() => {
@@ -239,7 +304,7 @@ function mountPlayer(url, state) {
             } else if (e.data === YT.PlayerState.PAUSED) {
               emitSync(false, e.target.getCurrentTime());
             } else if (e.data === YT.PlayerState.ENDED) {
-              sendHostAction("skip_next");
+              sendHostAction("skip_next", { natural: true });
             }
           },
         },
@@ -265,7 +330,7 @@ function mountPlayer(url, state) {
     return;
   }
 
-  const live = url.match(/twitch\.tv\/([a-zA-Z0-9_]+)(?:\/?(?:\?.*)?)$/);
+  const live = url.match(/twitch\.tv\/([a-zA-Z0-9_]+)(?:\/?(?:\?.*)?)\$/);
   if (live) {
     const src = "https://player.twitch.tv/?channel=" + live[1] + "&parent=" + host + "&autoplay=true";
     container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allowfullscreen></iframe>';
@@ -300,13 +365,25 @@ function attachDirectMediaSync(state) {
   directMediaEl = document.getElementById("directMedia");
   if (!directMediaEl) return;
   directMediaEl.currentTime = state.currentTime || 0;
-  if (!state.isPlaying) directMediaEl.pause();
 
   if (isHost) {
+    if (!state.isPlaying) directMediaEl.pause();
     directMediaEl.onplay = () => emitSync(true, directMediaEl.currentTime);
     directMediaEl.onpause = () => emitSync(false, directMediaEl.currentTime);
     directMediaEl.onseeked = () => emitSync(!directMediaEl.paused, directMediaEl.currentTime);
-    directMediaEl.onended = () => sendHostAction("skip_next");
+    directMediaEl.onended = () => sendHostAction("skip_next", { natural: true });
+  } else {
+    if (state.isPlaying) {
+      directMediaEl.play().catch(() => {
+        directMediaEl.muted = true;
+        directMediaEl.play().catch(() => {});
+        showUnmutePrompt(() => {
+          if (directMediaEl) directMediaEl.muted = false;
+        });
+      });
+    } else {
+      directMediaEl.pause();
+    }
   }
 }
 
@@ -316,6 +393,8 @@ function renderState(state) {
   const badge = document.getElementById("statusBadge");
   badge.textContent = state.connected ? "Connected: #" + state.channel : "Not connected :(";
   badge.className = state.connected ? "badge green" : "badge red";
+  document.getElementById("viewerCountBadge").textContent = "👥 " + (state.viewerCount || 1);
+
   const empty = document.getElementById("emptyState");
   const player = document.getElementById("playerContainer");
 
@@ -336,7 +415,9 @@ function renderState(state) {
 
   document.getElementById("openToggleBtn").textContent = state.isOpen ? "Open Playlist" : "Closed Playlist";
   document.getElementById("autoplayBtn").textContent = "Autoplay: " + (state.autoplay ? "ON" : "OFF");
-  document.getElementById("voteSkipBadge").textContent = state.current ? "Skip votes: " + state.skipVotesCount + "/" + state.settings.skipAfterVotes : "";
+  const threshold = state.skipThreshold || state.settings.skipAfterVotes;
+  document.getElementById("voteSkipBadge").textContent = state.current ? state.skipVotesCount + "/" + threshold : "0/0";
+  document.getElementById("voteSkipBtn").classList.toggle("hidden", !(state.current && state.settings.allowVoteSkip));
   document.getElementById("queueCount").textContent = state.playlist.length;
   renderList();
 }
@@ -355,10 +436,13 @@ function renderList() {
     const thumb = thumbUrl
       ? '<img src="' + escapeHtml(thumbUrl) + '" style="width:80px;height:45px;object-fit:cover;border-radius:4px;flex-shrink:0;background:#18191c;" />'
       : '<div style="width:80px;height:45px;border-radius:4px;flex-shrink:0;background:#18191c;display:flex;align-items:center;justify-content:center;color:#9ca3af;font-size:16px;">▶</div>';
+    const removeBtn = (isHost && activeTab === "playlist")
+      ? '<button class="btn-gray" style="padding:3px 7px;font-size:11px;flex-shrink:0;" onclick="sendHostAction(\'remove_item\',{id:\'' + escapeHtml(item.id) + '\'})">✕</button>'
+      : "";
     return '<div class="item">' + thumb +
       '<div style="min-width:0;flex:1;">' +
       '<div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (idx + 1) + '. ' + escapeHtml(item.title) + '</div>' +
       '<div style="font-size:11px;color:#9ca3af;margin-top:3px;">Requested by <span style="color:#d1d5db;">' + escapeHtml(item.requestedBy) + '</span></div>' +
-      '</div></div>';
+      '</div>' + removeBtn + '</div>';
   }).join("");
 }

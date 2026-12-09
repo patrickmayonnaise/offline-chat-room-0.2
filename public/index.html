@@ -7,7 +7,7 @@
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; }
     body { background: #18191c; color: #fff; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
     .hidden { display: none !important; }
-    button { cursor: pointer; border: none; border-radius: 5px; color: #fff; font-weight: 600; padding: 7px 12px; }
+    button { cursor: pointer; border: none; border-radius: 5px; color: #fff; font-weight: 600; padding: 7px 12px; white-space: nowrap; }
     input[type="text"], input[type="number"] { background: #2f3136; color: #fff; border: 1px solid #40444b; border-radius: 5px; padding: 7px 10px; outline: none; }
     #landingScreen { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; text-align: center; }
     .card { background: #202225; padding: 24px; border-radius: 10px; border: 1px solid #2f3136; width: 350px; display: flex; flex-direction: column; gap: 12px; }
@@ -15,7 +15,8 @@
     .btn-yellow { background: #ca8a04; color: #000; } .btn-green { background: #16a34a; }
     #roomApp { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
     header, footer { height: 52px; background: #202225; border-bottom: 1px solid #2f3136; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; }
-    footer { border-top: 1px solid #2f3136; border-bottom: none; font-size: 13px; }
+    footer { border-top: 1px solid #2f3136; border-bottom: none; font-size: 12px; flex-wrap: wrap; height: auto; min-height: 52px; padding: 6px 16px; gap: 8px; }
+    footer button { padding: 6px 10px; font-size: 12px; }
     .row { display: flex; align-items: center; gap: 10px; }
     .badge { padding: 4px 10px; border-radius: 5px; font-size: 13px; font-weight: 600; }
     .red { background: #dc2626; } .green { background: #16a34a; }
@@ -50,6 +51,7 @@
       <div class="row">
         <a href="/" style="color:#facc15;font-weight:700;font-size:18px;text-decoration:none;">Playlist</a>
         <span id="roomBadge" style="background:#2f3136;padding:3px 8px;border-radius:4px;font-size:12px;"></span>
+        <span id="viewerCountBadge" style="background:#dc2626;color:#fff;padding:3px 8px;border-radius:4px;font-size:12px;font-weight:600;">👥 1</span>
       </div>
       <div class="row">
         <span id="statusBadge" class="badge red">Not connected :(</span>
@@ -86,14 +88,15 @@
       <div class="row">
         <button id="settingsBtn" class="hidden btn-blue" onclick="toggleSettings(true)">⚙ Settings</button>
         <div class="row" style="background:#2f3136;padding:3px 6px;border-radius:5px;">
-          <input id="shareUrlInput" readonly style="border:none;width:160px;font-size:12px;padding:2px;" />
+          <input id="shareUrlInput" readonly style="border:none;width:120px;font-size:12px;padding:2px;" />
           <button class="btn-yellow" style="padding:3px 8px;font-size:11px;" onclick="copyRoomLink()">Copy</button>
         </div>
-        <div><div style="font-size:11px;color:#9ca3af;">Now playing</div><div id="nowPlayingText" style="font-weight:600;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Nothing</div></div>
+        <div><div style="font-size:11px;color:#9ca3af;">Now playing</div><div id="nowPlayingText" style="font-weight:600;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Nothing</div></div>
         <div><div style="font-size:11px;color:#9ca3af;">Requested by</div><div id="requestedByText" style="font-weight:600;">No one</div></div>
+        <div><div style="font-size:11px;color:#9ca3af;">Skip votes</div><div id="voteSkipBadge" style="font-weight:600;">0/0</div></div>
+        <button id="voteSkipBtn" class="hidden btn-gray" onclick="sendVoteSkip()">Vote Skip</button>
       </div>
       <div id="hostControls" class="hidden row">
-        <span id="voteSkipBadge" style="font-size:12px;color:#9ca3af;"></span>
         <button class="btn-yellow" onclick="sendHostAction('clear_playlist')">Clear playlist</button>
         <button id="openToggleBtn" class="btn-green" onclick="sendHostAction('toggle_open')">Open Playlist</button>
         <button id="autoplayBtn" class="btn-gray" onclick="sendHostAction('toggle_autoplay')">Autoplay: ON</button>
@@ -109,23 +112,22 @@
         <strong>Enabled Platforms</strong>
         <div class="grid3">
           <label><input type="checkbox" id="plat_streamable" checked> Streamable</label>
-          <label><input type="checkbox" id="plat_tiktok" checked> TikTok</label>
-          <label><input type="checkbox" id="plat_vimeo" checked> Vimeo</label>
-          <label><input type="checkbox" id="plat_twitchClips" checked> Twitch Clips</label>
-          <label><input type="checkbox" id="plat_twitchLive" checked> Twitch Live</label>
-          <label><input type="checkbox" id="plat_twitchVods" checked> Twitch VODs</label>
+          <label><input type="checkbox" id="plat_tiktok"> TikTok</label>
+          <label><input type="checkbox" id="plat_vimeo"> Vimeo</label>
+          <label><input type="checkbox" id="plat_twitchClips"> Twitch Clips</label>
+          <label><input type="checkbox" id="plat_twitchLive"> Twitch Live</label>
+          <label><input type="checkbox" id="plat_twitchVods"> Twitch VODs</label>
           <label><input type="checkbox" id="plat_youtubeLive" checked> YT Live</label>
           <label><input type="checkbox" id="plat_youtubeShorts" checked> YT Shorts</label>
           <label><input type="checkbox" id="plat_youtubeVideos" checked> YT Videos</label>
-          <label><input type="checkbox" id="plat_directAudio"> Direct Audio</label>
-          <label><input type="checkbox" id="plat_directVideo"> Direct Video</label>
+          <label><input type="checkbox" id="plat_directAudio" checked> Direct Audio</label>
+          <label><input type="checkbox" id="plat_directVideo" checked> Direct Video</label>
         </div>
       </div>
       <div class="box">
         <strong>Playlist limits</strong>
-        <div style="display:flex;justify-content:space-between;"><span>Max playlist duration (mins, 0 = Unlim)</span><input id="set_maxDur" type="number" value="0" style="width:70px;" /></div>
-        <div style="display:flex;justify-content:space-between;"><span>Max song/video length (mins)</span><input id="set_maxLen" type="number" value="10" style="width:70px;" /></div>
         <div style="display:flex;justify-content:space-between;"><span>Max playlist size (0 = Unlim)</span><input id="set_maxSize" type="number" value="0" style="width:70px;" /></div>
+        <div style="display:flex;justify-content:space-between;"><span>Block user after X skipped vids (0 = Off)</span><input id="set_maxSkips" type="number" value="0" style="width:70px;" /></div>
       </div>
       <div class="box">
         <strong>Chat Commands</strong>
@@ -133,7 +135,8 @@
         <label><input type="checkbox" id="set_anyLink"> Add any supported link in chat to the playlist</label>
         <label><input type="checkbox" id="set_allowVoteSkip" checked> Allow viewers to vote skip</label>
         <div class="row"><input id="set_skip1" type="text" value="!voteskip" style="width:50%;" /><input id="set_skip2" type="text" value="!vs" style="width:50%;" /></div>
-        <div style="display:flex;justify-content:space-between;"><span>Skip after votes</span><input id="set_skipVotes" type="number" value="7" style="width:70px;" /></div>
+        <div style="display:flex;justify-content:space-between;"><span>Skip at % of room (0 = use fixed)</span><input id="set_skipPercent" type="number" value="50" style="width:70px;" /></div>
+        <div style="display:flex;justify-content:space-between;"><span>Fixed skip votes (if % is 0)</span><input id="set_skipVotes" type="number" value="7" style="width:70px;" /></div>
       </div>
       <button class="btn-blue" onclick="saveSettings()">Save Settings</button>
     </div>
