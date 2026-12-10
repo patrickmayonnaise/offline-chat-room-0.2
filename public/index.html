@@ -76,7 +76,7 @@
       </section>
       <aside>
         <div class="side-top">
-          <p>Queue: <code>!request [link]</code> or <code>!r [link]</code> · Skip: <code>!vs</code></p>
+          <p>Queue: <code>!request [link]</code> · Remove: <code>!remove</code> · Skip: <code>!vs</code></p>
           <div id="closedBanner" class="hidden" style="background:#7f1d1d;color:#fecaca;padding:5px 8px;border-radius:4px;font-size:12px;font-weight:600;text-align:center;">🔒 Playlist is Closed</div>
           <div id="manualAddBox" class="hidden row">
             <input id="manualLinkInput" type="text" placeholder="Link" style="flex:1;" />
@@ -100,6 +100,7 @@
         <div><div style="font-size:11px;color:#9ca3af;">Now playing</div><div id="nowPlayingText" style="font-weight:600;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Nothing</div></div>
         <div><div style="font-size:11px;color:#9ca3af;">Requested by</div><div id="requestedByText" style="font-weight:600;">No one</div></div>
         <div><div id="voteSkipLabel" style="font-size:11px;color:#9ca3af;">Skip votes (!vs)</div><div id="voteSkipBadge" style="font-weight:600;">0/0</div></div>
+        <button id="voteSkipBtn" class="hidden btn-gray" onclick="sendVoteSkip()">Vote Skip</button>
       </div>
       <div id="hostControls" class="hidden row">
         <button class="btn-yellow" onclick="sendHostAction('clear_playlist')">Clear playlist</button>
@@ -135,6 +136,7 @@
         <div class="row"><input id="set_req1" type="text" value="!request" style="width:50%;" /><input id="set_req2" type="text" value="!r" style="width:50%;" /></div>
         <label><input type="checkbox" id="set_anyLink"> Add any supported link in chat to the playlist</label>
         <label><input type="checkbox" id="set_allowVoteSkip" checked> Allow viewers to vote skip</label>
+        <label><input type="checkbox" id="set_showVoteSkipBtn"> Show Vote Skip button on site</label>
         <div class="row"><input id="set_skip1" type="text" value="!voteskip" style="width:50%;" /><input id="set_skip2" type="text" value="!vs" style="width:50%;" /></div>
         <div style="display:flex;justify-content:space-between;"><span>Skip at % of room (0 = use fixed)</span><input id="set_skipPercent" type="number" value="50" style="width:70px;" /></div>
         <div style="display:flex;justify-content:space-between;"><span>Fixed skip votes (if % is 0)</span><input id="set_skipVotes" type="number" value="7" style="width:70px;" /></div>

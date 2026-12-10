@@ -10,6 +10,7 @@ let ytSyncTimer = null;
 let pendingYtInit = null;
 let directMediaEl = null;
 let userHasInteracted = false;
+let skipToastTimer = null;
 
 document.addEventListener("click", () => {
   userHasInteracted = true;
@@ -80,6 +81,28 @@ function showUnmutePrompt(onUnmute) {
   container.appendChild(btn);
 }
 
+function showSkipBanner(votes, threshold) {
+  const container = document.getElementById("playerContainer");
+  if (!container) return;
+  container.style.position = "relative";
+  let banner = document.getElementById("skipToast");
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "skipToast";
+    container.appendChild(banner);
+  }
+  const left = Math.max(0, threshold - votes);
+  const topPos = document.getElementById("unmuteBtn") ? "64px" : "16px";
+  banner.textContent = "⏭ " + left + (left === 1 ? " skip left! (" : " skips left! (") + votes + "/" + threshold + ")";
+  banner.style.cssText =
+    "position:absolute;top:" + topPos + ";left:50%;transform:translateX(-50%);z-index:20;background:#dc2626;color:#fff;padding:10px 18px;border-radius:8px;font-size:14px;font-weight:700;box-shadow:0 4px 12px rgba(0,0,0,0.5);pointer-events:none;";
+  if (skipToastTimer) clearTimeout(skipToastTimer);
+  skipToastTimer = setTimeout(() => {
+    const el = document.getElementById("skipToast");
+    if (el) el.remove();
+  }, 3500);
+}
+
 function emitSync(isPlaying, currentTime) {
   if (!isHost || !socket) return;
   socket.emit("sync_playback", { roomId, hostToken, isPlaying, currentTime });
@@ -140,6 +163,10 @@ function sendHostAction(action, payload = {}) {
   if (socket) socket.emit("host_action", { roomId, hostToken, action, payload });
 }
 
+function sendVoteSkip() {
+  if (socket) socket.emit("vote_skip", { roomId });
+}
+
 function connectChannel() {
   sendHostAction("connect_channel", { channel: document.getElementById("channelInput").value });
 }
@@ -175,6 +202,7 @@ function toggleSettings(show) {
     document.getElementById("set_req2").value = s.reqCmd2 ?? "!r";
     document.getElementById("set_anyLink").checked = Boolean(s.anyLinkInChat);
     document.getElementById("set_allowVoteSkip").checked = Boolean(s.allowVoteSkip);
+    document.getElementById("set_showVoteSkipBtn").checked = Boolean(s.showVoteSkipBtn);
     document.getElementById("set_skip1").value = s.skipCmd1 ?? "!voteskip";
     document.getElementById("set_skip2").value = s.skipCmd2 ?? "!vs";
     document.getElementById("set_skipVotes").value = s.skipAfterVotes ?? 7;
@@ -206,6 +234,7 @@ function saveSettings() {
     reqCmd2: document.getElementById("set_req2").value,
     anyLinkInChat: document.getElementById("set_anyLink").checked,
     allowVoteSkip: document.getElementById("set_allowVoteSkip").checked,
+    showVoteSkipBtn: document.getElementById("set_showVoteSkipBtn").checked,
     skipCmd1: document.getElementById("set_skip1").value,
     skipCmd2: document.getElementById("set_skip2").value,
     skipAfterVotes: Number(document.getElementById("set_skipVotes").value),
@@ -356,6 +385,7 @@ function attachDirectMediaSync(state) {
 
 function renderState(state) {
   const prevId = currentState && currentState.current ? currentState.current.id : null;
+  const prevVotes = currentState ? currentState.skipVotesCount : 0;
   currentState = state;
   const badge = document.getElementById("statusBadge");
   badge.textContent = state.connected ? "Connected: #" + state.channel : "Not connected :(";
@@ -388,6 +418,15 @@ function renderState(state) {
   document.getElementById("voteSkipLabel").textContent = "Skip votes (" + skipCmd + ")";
   const threshold = state.skipThreshold || state.settings.skipAfterVotes;
   document.getElementById("voteSkipBadge").textContent = state.current ? state.skipVotesCount + "/" + threshold : "0/0";
+  document.getElementById("voteSkipBtn").classList.toggle(
+    "hidden",
+    !(state.current && state.settings.allowVoteSkip && state.settings.showVoteSkipBtn)
+  );
+
+  if (state.current && state.skipVotesCount > 0 && state.skipVotesCount > prevVotes && prevId === state.current.id) {
+    showSkipBanner(state.skipVotesCount, threshold);
+  }
+
   document.getElementById("queueCount").textContent = state.playlist.length;
   renderList();
 }
@@ -406,13 +445,27 @@ function renderList() {
     const thumb = thumbUrl
       ? '<img src="' + escapeHtml(thumbUrl) + '" style="width:80px;height:45px;object-fit:cover;border-radius:4px;flex-shrink:0;background:#18191c;" />'
       : '<div style="width:80px;height:45px;border-radius:4px;flex-shrink:0;background:#18191c;display:flex;align-items:center;justify-content:center;color:#9ca3af;font-size:16px;">▶</div>';
-    const removeBtn = (isHost && activeTab === "playlist")
-      ? '<button class="btn-gray" style="padding:3px 7px;font-size:11px;flex-shrink:0;" onclick="sendHostAction(\'remove_item\',{id:\'' + escapeHtml(item.id) + '\'})">✕</button>'
-      : "";
+
+    let controls = "";
+    if (isHost && activeTab === "playlist") {
+      const id = escapeHtml(item.id);
+      const upBtn = idx > 0
+        ? '<button class="btn-gray" style="padding:2px 5px;font-size:10px;" onclick="sendHostAction(\'move_item\',{id:\'' + id + '\',dir:-1})">▲</button>'
+        : "";
+      const downBtn = idx < items.length - 1
+        ? '<button class="btn-gray" style="padding:2px 5px;font-size:10px;" onclick="sendHostAction(\'move_item\',{id:\'' + id + '\',dir:1})">▼</button>'
+        : "";
+      const delBtn = '<button class="btn-gray" style="padding:2px 6px;font-size:11px;" onclick="sendHostAction(\'remove_item\',{id:\'' + id + '\'})">✕</button>';
+      controls = '<div style="display:flex;gap:3px;flex-shrink:0;">' + upBtn + downBtn + delBtn + '</div>';
+    } else if (isHost && activeTab === "history") {
+      const id = escapeHtml(item.id);
+      controls = '<button class="btn-blue" style="padding:3px 8px;font-size:11px;flex-shrink:0;" onclick="sendHostAction(\'play_from_history\',{id:\'' + id + '\'})">▶</button>';
+    }
+
     return '<div class="item">' + thumb +
       '<div style="min-width:0;flex:1;">' +
       '<div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (idx + 1) + '. ' + escapeHtml(item.title) + '</div>' +
       '<div style="font-size:11px;color:#9ca3af;margin-top:3px;">Requested by <span style="color:#d1d5db;">' + escapeHtml(item.requestedBy) + '</span></div>' +
-      '</div>' + removeBtn + '</div>';
+      '</div>' + controls + '</div>';
   }).join("");
 }

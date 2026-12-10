@@ -28,7 +28,8 @@ function createDefaultRoom(roomId, hostToken) {
       maxPlaylistSize: 0,
       maxSkipsPerUser: 0,
       reqCmd1: "!request", reqCmd2: "!r", anyLinkInChat: false,
-      allowVoteSkip: true, skipCmd1: "!voteskip", skipCmd2: "!vs",
+      allowVoteSkip: true, showVoteSkipBtn: false,
+      skipCmd1: "!voteskip", skipCmd2: "!vs",
       skipAfterVotes: 7, skipVotePercent: 50,
     },
     tmiClient: null,
@@ -88,8 +89,8 @@ function isSupportedUrl(url, settings) {
     return p.youtubeVideos;
   }
   if (host === "streamable.com") return p.streamable;
-  if (/\.(mp4|webm|ogg)$/i.test(path)) return p.directVideo;
-  if (/\.(mp3|wav|m4a)$/i.test(path)) return p.directAudio;
+  if (/\.(mp4|webm|ogg)\$/i.test(path)) return p.directVideo;
+  if (/\.(mp3|wav|m4a)\$/i.test(path)) return p.directAudio;
   return false;
 }
 
@@ -236,6 +237,15 @@ async function connectTwitchChannel(room, channelName) {
       addItemToRoom(room, text, user);
       return;
     }
+    if (cmd === "!remove" || cmd === "!cancel") {
+      const idx = [...room.playlist].reverse().findIndex((i) => i.requestedBy.toLowerCase() === user.toLowerCase());
+      if (idx !== -1) {
+        const realIdx = room.playlist.length - 1 - idx;
+        room.playlist.splice(realIdx, 1);
+        io.to(room.id).emit("room_state", serializeRoom(room));
+      }
+      return;
+    }
     if (room.settings.anyLinkInChat && extractUrl(text)) {
       addItemToRoom(room, text, user);
       return;
@@ -284,6 +294,14 @@ io.on("connection", (socket) => {
     }
   });
 
+  socket.on("vote_skip", ({ roomId }) => {
+    const room = rooms.get(roomId);
+    if (!room || !room.current || !room.settings.allowVoteSkip || !room.settings.showVoteSkipBtn) return;
+    room.skipVotes.add("web:" + socket.id);
+    if (room.skipVotes.size >= getSkipThreshold(room)) playNext(room, true);
+    else io.to(room.id).emit("room_state", serializeRoom(room));
+  });
+
   socket.on("sync_playback", ({ roomId, hostToken, isPlaying, currentTime }) => {
     const room = rooms.get(roomId);
     if (!room || room.hostToken !== hostToken || !room.current) return;
@@ -306,6 +324,29 @@ io.on("connection", (socket) => {
     if (action === "remove_item") {
       room.playlist = room.playlist.filter((i) => i.id !== payload.id);
       io.to(room.id).emit("room_state", serializeRoom(room));
+    }
+    if (action === "move_item") {
+      const idx = room.playlist.findIndex((i) => i.id === payload.id);
+      const target = idx + Number(payload.dir);
+      if (idx !== -1 && target >= 0 && target < room.playlist.length) {
+        const temp = room.playlist[idx];
+        room.playlist[idx] = room.playlist[target];
+        room.playlist[target] = temp;
+        io.to(room.id).emit("room_state", serializeRoom(room));
+      }
+    }
+    if (action === "play_from_history") {
+      const idx = room.history.findIndex((i) => i.id === payload.id);
+      if (idx !== -1) {
+        const [picked] = room.history.splice(idx, 1);
+        if (room.current) room.playlist.unshift(room.current);
+        room.current = { ...picked, id: crypto.randomUUID(), addedAt: Date.now() };
+        room.isPlaying = true;
+        room.currentTime = 0;
+        room.updatedAt = Date.now();
+        room.skipVotes.clear();
+        io.to(room.id).emit("room_state", serializeRoom(room));
+      }
     }
     if (action === "clear_playlist") { room.playlist = []; io.to(room.id).emit("room_state", serializeRoom(room)); }
     if (action === "toggle_open") { room.isOpen = !room.isOpen; io.to(room.id).emit("room_state", serializeRoom(room)); }
