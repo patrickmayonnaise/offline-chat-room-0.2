@@ -1,6 +1,9 @@
 const params = new URLSearchParams(window.location.search);
-let roomId = params.get("room");
-let hostToken = roomId ? (localStorage.getItem("host_" + roomId) || "") : "";
+if (params.get("host")) {
+  localStorage.setItem("host_main", params.get("host"));
+  window.history.replaceState({}, "", "/");
+}
+let hostToken = localStorage.getItem("host_main") || "";
 let clientToken = localStorage.getItem("viewer_token") || "";
 if (!clientToken) {
   clientToken = (typeof crypto !== "undefined" && crypto.randomUUID)
@@ -21,20 +24,19 @@ let userHasInteracted = false;
 let skipToastTimer = null;
 
 function getMyItemIds() {
-  if (!roomId) return [];
   try {
-    return JSON.parse(localStorage.getItem("my_items_" + roomId) || "[]");
+    return JSON.parse(localStorage.getItem("my_items_main") || "[]");
   } catch {
     return [];
   }
 }
 
 function saveMyItemId(id) {
-  if (!roomId || !id) return;
+  if (!id) return;
   const list = getMyItemIds();
   if (!list.includes(id)) {
     list.push(id);
-    localStorage.setItem("my_items_" + roomId, JSON.stringify(list.slice(-100)));
+    localStorage.setItem("my_items_main", JSON.stringify(list.slice(-100)));
   }
 }
 
@@ -50,21 +52,12 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 const socket = typeof io !== "undefined" ? io() : null;
-if (roomId && socket) socket.emit("join_room", { roomId, hostToken });
+if (socket) socket.emit("join_room", { hostToken });
 
 if (socket) {
-  socket.on("error_msg", (msg) => {
-    const err = document.getElementById("landingError");
-    err.textContent = msg;
-    err.classList.remove("hidden");
-  });
-
   socket.on("joined", ({ isHost: hostFlag, state }) => {
-    document.getElementById("landingScreen").classList.add("hidden");
-    document.getElementById("roomApp").classList.remove("hidden");
     isHost = hostFlag;
-    document.getElementById("roomBadge").textContent = "Room: " + roomId + (isHost ? " (Host)" : " (Viewer)");
-    document.getElementById("shareUrlInput").value = window.location.href;
+    document.getElementById("shareUrlInput").value = window.location.origin;
     if (isHost) {
       document.getElementById("channelConnectBox").classList.remove("hidden");
       document.getElementById("manualAddBox").classList.remove("hidden");
@@ -131,7 +124,7 @@ function showSkipBanner(votes, threshold) {
 
 function emitSync(isPlaying, currentTime) {
   if (!isHost || !socket) return;
-  socket.emit("sync_playback", { roomId, hostToken, isPlaying, currentTime });
+  socket.emit("sync_playback", { hostToken, isPlaying, currentTime });
 }
 
 function applyRemoteSync(isPlaying, currentTime) {
@@ -186,15 +179,15 @@ function cleanupPlayers() {
 }
 
 function sendHostAction(action, payload = {}) {
-  if (socket) socket.emit("host_action", { roomId, hostToken, action, payload });
+  if (socket) socket.emit("host_action", { hostToken, action, payload });
 }
 
 function removeOwnItem(id) {
-  if (socket) socket.emit("remove_own_item", { roomId, id, clientToken });
+  if (socket) socket.emit("remove_own_item", { id, clientToken });
 }
 
 function sendVoteSkip() {
-  if (socket) socket.emit("vote_skip", { roomId });
+  if (socket) socket.emit("vote_skip");
 }
 
 function connectChannel() {
@@ -208,7 +201,7 @@ function addManualLink() {
   if (isHost) {
     sendHostAction("add_link", { url });
   } else if (socket) {
-    socket.emit("viewer_add_link", { roomId, url, clientToken }, (res) => {
+    socket.emit("viewer_add_link", { url, clientToken }, (res) => {
       if (res && res.ok && res.id) {
         saveMyItemId(res.id);
         renderList();
@@ -219,7 +212,7 @@ function addManualLink() {
 }
 
 function copyRoomLink() {
-  navigator.clipboard.writeText(window.location.href).then(() => {
+  navigator.clipboard.writeText(window.location.origin).then(() => {
     const btn = document.getElementById("copyBtn");
     if (!btn) return;
     btn.textContent = "Copied!";
@@ -237,6 +230,7 @@ function toggleSettings(show) {
     }
     document.getElementById("set_maxSize").value = s.maxPlaylistSize ?? 0;
     document.getElementById("set_maxSkips").value = s.maxSkipsPerUser ?? 0;
+    document.getElementById("set_repeatCooldown").value = s.repeatCooldownMinutes ?? 120;
     document.getElementById("set_req1").value = s.reqCmd1 ?? "!request";
     document.getElementById("set_req2").value = s.reqCmd2 ?? "!r";
     document.getElementById("set_anyLink").checked = Boolean(s.anyLinkInChat);
@@ -269,6 +263,7 @@ function saveSettings() {
     },
     maxPlaylistSize: Number(document.getElementById("set_maxSize").value),
     maxSkipsPerUser: Number(document.getElementById("set_maxSkips").value),
+    repeatCooldownMinutes: Number(document.getElementById("set_repeatCooldown").value),
     reqCmd1: document.getElementById("set_req1").value,
     reqCmd2: document.getElementById("set_req2").value,
     anyLinkInChat: document.getElementById("set_anyLink").checked,
@@ -298,17 +293,18 @@ function getYouTubeId(url) {
 function mountPlayer(url, state) {
   cleanupPlayers();
   const container = document.getElementById("playerContainer");
+  const itemId = state.current.id;
 
   const directUrl = state.current && state.current.directUrl;
   if (directUrl || /\.(mp4|webm|ogg)(\?.*)?$/i.test(url)) {
     container.innerHTML = '<video id="directMedia" style="max-width:100%;max-height:100%;" src="' + escapeHtml(directUrl || url) + '" controls autoplay></video>';
-    attachDirectMediaSync(state);
+    attachDirectMediaSync(state, itemId);
     return;
   }
 
   if (/\.(mp3|wav|m4a)(\?.*)?$/i.test(url)) {
     container.innerHTML = '<audio id="directMedia" style="width:80%;max-width:500px;" src="' + escapeHtml(url) + '" controls autoplay></audio>';
-    attachDirectMediaSync(state);
+    attachDirectMediaSync(state, itemId);
     return;
   }
 
@@ -336,6 +332,9 @@ function mountPlayer(url, state) {
         },
         events: {
           onReady: (e) => {
+            const dur = e.target.getDuration && e.target.getDuration();
+            if (dur > 0 && socket) socket.emit("report_duration", { itemId, duration: dur });
+
             if (!isHost) {
               if (state.currentTime > 1) e.target.seekTo(state.currentTime, true);
               if (state.isPlaying) {
@@ -368,13 +367,15 @@ function mountPlayer(url, state) {
             }
           },
           onStateChange: (e) => {
-            if (!isHost) return;
             if (e.data === YT.PlayerState.PLAYING) {
-              emitSync(true, e.target.getCurrentTime());
+              const dur = e.target.getDuration && e.target.getDuration();
+              if (dur > 0 && socket) socket.emit("report_duration", { itemId, duration: dur });
+              if (isHost) emitSync(true, e.target.getCurrentTime());
             } else if (e.data === YT.PlayerState.PAUSED) {
-              emitSync(false, e.target.getCurrentTime());
+              if (isHost) emitSync(false, e.target.getCurrentTime());
             } else if (e.data === YT.PlayerState.ENDED) {
-              sendHostAction("skip_next", { natural: true });
+              if (isHost) sendHostAction("skip_next", { natural: true });
+              else if (socket) socket.emit("media_ended", { itemId });
             }
           },
         },
@@ -396,10 +397,16 @@ function mountPlayer(url, state) {
   container.innerHTML = '<div style="text-align:center;"><p style="margin-bottom:8px;">Unsupported format:</p><a href="' + escapeHtml(url) + '" target="_blank" style="color:#60a5fa;">' + escapeHtml(url) + '</a></div>';
 }
 
-function attachDirectMediaSync(state) {
+function attachDirectMediaSync(state, itemId) {
   directMediaEl = document.getElementById("directMedia");
   if (!directMediaEl) return;
   directMediaEl.currentTime = state.currentTime || 0;
+
+  directMediaEl.onloadedmetadata = () => {
+    if (directMediaEl && directMediaEl.duration > 0 && socket) {
+      socket.emit("report_duration", { itemId, duration: directMediaEl.duration });
+    }
+  };
 
   if (isHost) {
     if (!state.isPlaying) directMediaEl.pause();
@@ -408,6 +415,9 @@ function attachDirectMediaSync(state) {
     directMediaEl.onseeked = () => emitSync(!directMediaEl.paused, directMediaEl.currentTime);
     directMediaEl.onended = () => sendHostAction("skip_next", { natural: true });
   } else {
+    directMediaEl.onended = () => {
+      if (socket) socket.emit("media_ended", { itemId });
+    };
     if (state.isPlaying) {
       directMediaEl.play().catch(() => {
         directMediaEl.muted = true;
@@ -427,7 +437,7 @@ function renderState(state) {
   const prevVotes = currentState ? currentState.skipVotesCount : 0;
   currentState = state;
   const badge = document.getElementById("statusBadge");
-  badge.textContent = state.connected ? "Connected: #" + state.channel : "Not connected :(";
+  badge.textContent = state.connected ? "Connected: #" + state.channel : "Connecting...";
   badge.className = state.connected ? "badge green" : "badge red";
   document.getElementById("viewerCountBadge").textContent = "👥 " + (state.viewerCount || 1);
   document.getElementById("closedBanner").classList.toggle("hidden", state.isOpen);

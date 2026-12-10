@@ -11,14 +11,29 @@ const io = new Server(server, { cors: { origin: "*" } });
 app.use(express.json());
 app.use(express.static("public"));
 
-const rooms = new Map();
+const DEFAULT_CHANNEL = (process.env.TWITCH_CHANNEL || "erobb221").replace(/^#/, "").trim().toLowerCase();
+const HOST_KEY = process.env.HOST_KEY || "";
 
-function createDefaultRoom(roomId, hostToken) {
+function createMainRoom() {
   return {
-    id: roomId, hostToken, channel: "", connected: false, isOpen: true, autoplay: true,
-    playlist: [], history: [], current: null, isPlaying: false,
-    currentTime: 0, updatedAt: Date.now(), skipVotes: new Set(),
+    id: "main",
+    hostToken: HOST_KEY,
+    channel: DEFAULT_CHANNEL,
+    connected: false,
+    isOpen: true,
+    autoplay: true,
+    playlist: [],
+    history: [],
+    current: null,
+    isPlaying: false,
+    currentTime: 0,
+    updatedAt: Date.now(),
+    skipVotes: new Set(),
+    endedVotes: new Set(),
+    reportedDurations: new Map(),
+    durationTimer: null,
     skippedCounts: new Map(),
+    recentMedia: new Map(),
     settings: {
       platforms: {
         streamable: true,
@@ -27,6 +42,7 @@ function createDefaultRoom(roomId, hostToken) {
       },
       maxPlaylistSize: 0,
       maxSkipsPerUser: 0,
+      repeatCooldownMinutes: 120,
       reqCmd1: "!request", reqCmd2: "!r", anyLinkInChat: false,
       allowVoteSkip: true, showVoteSkipBtn: false,
       skipCmd1: "!voteskip", skipCmd2: "!s",
@@ -36,19 +52,21 @@ function createDefaultRoom(roomId, hostToken) {
   };
 }
 
-function getRoomPopulation(roomId) {
-  return io.sockets.adapter.rooms.get(roomId)?.size || 1;
+const room = createMainRoom();
+
+function getRoomPopulation() {
+  return io.sockets.adapter.rooms.get(room.id)?.size || 1;
 }
 
-function getSkipThreshold(room) {
+function getSkipThreshold() {
   const pct = Number(room.settings.skipVotePercent) || 0;
   if (pct > 0) {
-    return Math.max(1, Math.ceil(getRoomPopulation(room.id) * (pct / 100)));
+    return Math.max(1, Math.ceil(getRoomPopulation() * (pct / 100)));
   }
   return Math.max(1, Number(room.settings.skipAfterVotes) || 1);
 }
 
-function getLiveTime(room) {
+function getLiveTime() {
   if (!room.current) return 0;
   if (!room.isPlaying) return room.currentTime;
   return room.currentTime + (Date.now() - room.updatedAt) / 1000;
@@ -60,7 +78,7 @@ function stripPrivateFields(item) {
   return publicItem;
 }
 
-function serializeRoom(room) {
+function serializeRoom() {
   return {
     id: room.id, channel: room.channel, connected: room.connected,
     isOpen: room.isOpen, autoplay: room.autoplay,
@@ -68,10 +86,10 @@ function serializeRoom(room) {
     history: room.history.map(stripPrivateFields),
     current: stripPrivateFields(room.current),
     isPlaying: room.isPlaying,
-    currentTime: getLiveTime(room),
+    currentTime: getLiveTime(),
     skipVotesCount: room.skipVotes.size,
-    skipThreshold: getSkipThreshold(room),
-    viewerCount: getRoomPopulation(room.id),
+    skipThreshold: getSkipThreshold(),
+    viewerCount: getRoomPopulation(),
     settings: room.settings,
   };
 }
@@ -98,8 +116,40 @@ function isSupportedUrl(url, settings) {
     return p.youtubeVideos;
   }
   if (host === "streamable.com") return p.streamable;
-  if (/\.(mp4|webm|ogg)\$/i.test(path)) return p.directVideo;
-  if (/\.(mp3|wav|m4a)\$/i.test(path)) return p.directAudio;
+  if (/\.(mp4|webm|ogg)$/i.test(path)) return p.directVideo;
+  if (/\.(mp3|wav|m4a)$/i.test(path)) return p.directAudio;
+  return false;
+}
+
+function getMediaKey(url) {
+  const ytMatch = (url || "").match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+  if (ytMatch) return "yt:" + ytMatch[1];
+
+  const streamableMatch = (url || "").match(/streamable\.com\/(?:e\/)?([a-zA-Z0-9]+)/i);
+  if (streamableMatch) return "st:" + streamableMatch[1].toLowerCase();
+
+  try {
+    const parsed = new URL(url);
+    return "url:" + parsed.hostname.toLowerCase().replace(/^www\./, "") + parsed.pathname;
+  } catch {
+    return "raw:" + (url || "").toLowerCase();
+  }
+}
+
+function isDuplicateOrOnCooldown(mediaKey) {
+  if (room.current && room.current.mediaKey === mediaKey) return true;
+  if (room.playlist.some((i) => i.mediaKey === mediaKey)) return true;
+
+  const cooldownMins = Number(room.settings.repeatCooldownMinutes) || 0;
+  if (cooldownMins > 0) {
+    const cooldownMs = cooldownMins * 60 * 1000;
+    const now = Date.now();
+    for (const [k, ts] of room.recentMedia.entries()) {
+      if (now - ts >= cooldownMs) room.recentMedia.delete(k);
+    }
+    const lastPlayed = room.recentMedia.get(mediaKey);
+    if (lastPlayed && now - lastPlayed < cooldownMs) return true;
+  }
   return false;
 }
 
@@ -144,10 +194,32 @@ async function fetchMediaMetadata(url) {
   return { title, thumbnail, directUrl };
 }
 
-async function addItemToRoom(room, rawInput, requestedBy, clientToken = "") {
+function clearDurationTimer() {
+  if (room.durationTimer) {
+    clearTimeout(room.durationTimer);
+    room.durationTimer = null;
+  }
+}
+
+function scheduleAutoAdvance() {
+  clearDurationTimer();
+  if (!room.current || !room.isPlaying || !room.current.duration) return;
+  const remainingSec = Math.max(1, room.current.duration - getLiveTime() + 1.5);
+  const currentId = room.current.id;
+  room.durationTimer = setTimeout(() => {
+    if (room.current && room.current.id === currentId && room.isPlaying) {
+      playNext(false);
+    }
+  }, remainingSec * 1000);
+}
+
+async function addItemToRoom(rawInput, requestedBy, clientToken = "") {
   const url = extractUrl(rawInput);
   if (!url || !room.isOpen || !isSupportedUrl(url, room.settings)) return null;
   if (room.settings.maxPlaylistSize > 0 && room.playlist.length >= room.settings.maxPlaylistSize) return null;
+
+  const mediaKey = getMediaKey(url);
+  if (isDuplicateOrOnCooldown(mediaKey)) return null;
 
   if (requestedBy !== "Host" && room.settings.maxSkipsPerUser > 0) {
     const userSkips = room.skippedCounts.get(requestedBy.toLowerCase()) || 0;
@@ -155,16 +227,22 @@ async function addItemToRoom(room, rawInput, requestedBy, clientToken = "") {
   }
 
   const meta = await fetchMediaMetadata(url);
+  if (isDuplicateOrOnCooldown(mediaKey)) return null;
+
   const item = {
     id: crypto.randomUUID(),
     url,
     directUrl: meta.directUrl,
+    mediaKey,
     title: meta.title,
     thumbnail: meta.thumbnail,
     requestedBy,
     clientToken,
+    duration: 0,
     addedAt: Date.now(),
   };
+
+  room.recentMedia.set(mediaKey, Date.now());
 
   if (!room.current) {
     room.current = item;
@@ -172,22 +250,29 @@ async function addItemToRoom(room, rawInput, requestedBy, clientToken = "") {
     room.currentTime = 0;
     room.updatedAt = Date.now();
     room.skipVotes.clear();
+    room.endedVotes.clear();
+    room.reportedDurations.clear();
+    clearDurationTimer();
   } else {
     room.playlist.push(item);
   }
-  io.to(room.id).emit("room_state", serializeRoom(room));
+  io.to(room.id).emit("room_state", serializeRoom());
   return item;
 }
 
-function playNext(room, wasSkipped = false) {
+function playNext(wasSkipped = false) {
+  clearDurationTimer();
   if (room.current) {
     if (wasSkipped && room.current.requestedBy && room.current.requestedBy !== "Host") {
       const key = room.current.requestedBy.toLowerCase();
       room.skippedCounts.set(key, (room.skippedCounts.get(key) || 0) + 1);
     }
+    room.recentMedia.set(room.current.mediaKey, Date.now());
     room.history.unshift(room.current);
   }
   room.skipVotes.clear();
+  room.endedVotes.clear();
+  room.reportedDurations.clear();
   room.currentTime = 0;
   room.updatedAt = Date.now();
   if (room.playlist.length > 0 && room.autoplay) {
@@ -197,21 +282,24 @@ function playNext(room, wasSkipped = false) {
     room.current = null;
     room.isPlaying = false;
   }
-  io.to(room.id).emit("room_state", serializeRoom(room));
+  io.to(room.id).emit("room_state", serializeRoom());
 }
 
-function playPrev(room) {
+function playPrev() {
   if (room.history.length === 0) return;
+  clearDurationTimer();
   if (room.current) room.playlist.unshift(room.current);
   room.current = room.history.shift();
   room.skipVotes.clear();
+  room.endedVotes.clear();
+  room.reportedDurations.clear();
   room.currentTime = 0;
   room.updatedAt = Date.now();
   room.isPlaying = true;
-  io.to(room.id).emit("room_state", serializeRoom(room));
+  io.to(room.id).emit("room_state", serializeRoom());
 }
 
-async function connectTwitchChannel(room, channelName) {
+async function connectTwitchChannel(channelName) {
   if (room.tmiClient) {
     await room.tmiClient.disconnect().catch(() => {});
     room.tmiClient = null;
@@ -220,7 +308,7 @@ async function connectTwitchChannel(room, channelName) {
   if (!cleanChannel) {
     room.channel = "";
     room.connected = false;
-    io.to(room.id).emit("room_state", serializeRoom(room));
+    io.to(room.id).emit("room_state", serializeRoom());
     return;
   }
 
@@ -230,11 +318,11 @@ async function connectTwitchChannel(room, channelName) {
 
   client.on("connected", () => {
     room.connected = true;
-    io.to(room.id).emit("room_state", serializeRoom(room));
+    io.to(room.id).emit("room_state", serializeRoom());
   });
   client.on("disconnected", () => {
     room.connected = false;
-    io.to(room.id).emit("room_state", serializeRoom(room));
+    io.to(room.id).emit("room_state", serializeRoom());
   });
   client.on("message", (channel, tags, message) => {
     const text = message.trim();
@@ -246,7 +334,7 @@ async function connectTwitchChannel(room, channelName) {
     const req1 = room.settings.reqCmd1.trim().toLowerCase();
     const req2 = room.settings.reqCmd2.trim().toLowerCase();
     if ((req1 && cmd === req1) || (req2 && cmd === req2)) {
-      addItemToRoom(room, text, user);
+      addItemToRoom(text, user);
       return;
     }
 
@@ -256,27 +344,27 @@ async function connectTwitchChannel(room, channelName) {
         const before = room.playlist.length;
         room.playlist = room.playlist.filter((i) => i.requestedBy.toLowerCase() !== userLower);
         if (room.playlist.length !== before) {
-          io.to(room.id).emit("room_state", serializeRoom(room));
+          io.to(room.id).emit("room_state", serializeRoom());
         }
-      } else if (/^#?\d+\$/.test(arg)) {
+      } else if (/^#?\d+$/.test(arg)) {
         const pos = parseInt(arg.replace("#", ""), 10) - 1;
         if (pos >= 0 && pos < room.playlist.length && room.playlist[pos].requestedBy.toLowerCase() === userLower) {
           room.playlist.splice(pos, 1);
-          io.to(room.id).emit("room_state", serializeRoom(room));
+          io.to(room.id).emit("room_state", serializeRoom());
         }
       } else {
         const idx = [...room.playlist].reverse().findIndex((i) => i.requestedBy.toLowerCase() === userLower);
         if (idx !== -1) {
           const realIdx = room.playlist.length - 1 - idx;
           room.playlist.splice(realIdx, 1);
-          io.to(room.id).emit("room_state", serializeRoom(room));
+          io.to(room.id).emit("room_state", serializeRoom());
         }
       }
       return;
     }
 
     if (room.settings.anyLinkInChat && extractUrl(text)) {
-      addItemToRoom(room, text, user);
+      addItemToRoom(text, user);
       return;
     }
 
@@ -288,92 +376,96 @@ async function connectTwitchChannel(room, channelName) {
       ((skip1 && cmd === skip1) || (skip2 && cmd === skip2) || cmd === "!vs")
     ) {
       room.skipVotes.add("twitch:" + user.toLowerCase());
-      if (room.skipVotes.size >= getSkipThreshold(room)) playNext(room, true);
-      else io.to(room.id).emit("room_state", serializeRoom(room));
+      if (room.skipVotes.size >= getSkipThreshold()) playNext(true);
+      else io.to(room.id).emit("room_state", serializeRoom());
     }
   });
 
   await client.connect().catch(() => {
     room.connected = false;
-    io.to(room.id).emit("room_state", serializeRoom(room));
+    io.to(room.id).emit("room_state", serializeRoom());
   });
 }
 
-app.post("/api/create-room", (req, res) => {
-  const sanitized = (req.body?.customName || "").trim().toLowerCase().replace(/[^a-z0-9-_]/g, "");
-  const roomId = sanitized && !rooms.has(sanitized) ? sanitized : crypto.randomBytes(3).toString("hex");
-  const hostToken = crypto.randomBytes(16).toString("hex");
-  rooms.set(roomId, createDefaultRoom(roomId, hostToken));
-  res.json({ roomId, hostToken });
-});
-
 io.on("connection", (socket) => {
-  socket.on("join_room", ({ roomId, hostToken }) => {
-    const room = rooms.get(roomId);
-    if (!room) return socket.emit("error_msg", "Room not found or expired.");
-    socket.join(roomId);
-    const state = serializeRoom(room);
-    socket.emit("joined", { isHost: Boolean(hostToken && hostToken === room.hostToken), state });
-    socket.to(roomId).emit("room_state", state);
+  socket.on("join_room", ({ hostToken }) => {
+    socket.join(room.id);
+    const isHost = Boolean(HOST_KEY && hostToken && hostToken === HOST_KEY);
+    const state = serializeRoom();
+    socket.emit("joined", { isHost, state });
+    socket.to(room.id).emit("room_state", state);
   });
 
   socket.on("disconnecting", () => {
-    for (const roomId of socket.rooms) {
-      if (roomId === socket.id) continue;
-      const room = rooms.get(roomId);
-      if (room) {
-        setTimeout(() => io.to(roomId).emit("room_state", serializeRoom(room)), 50);
-      }
+    if (socket.rooms.has(room.id)) {
+      setTimeout(() => io.to(room.id).emit("room_state", serializeRoom()), 50);
     }
   });
 
-  socket.on("viewer_add_link", async ({ roomId, url, clientToken }, cb) => {
-    const room = rooms.get(roomId);
-    if (!room || !room.isOpen) return cb && cb({ ok: false });
-    const item = await addItemToRoom(room, url, "Viewer", String(clientToken || ""));
+  socket.on("report_duration", ({ itemId, duration }) => {
+    if (!room.current || room.current.id !== itemId) return;
+    const d = Number(duration);
+    if (!Number.isFinite(d) || d <= 0 || d > 43200) return;
+    room.reportedDurations.set(socket.id, d);
+    const vals = [...room.reportedDurations.values()].sort((a, b) => a - b);
+    room.current.duration = vals[Math.floor(vals.length / 2)];
+    scheduleAutoAdvance();
+  });
+
+  socket.on("media_ended", ({ itemId }) => {
+    if (!room.current || room.current.id !== itemId) return;
+    room.endedVotes.add(socket.id);
+    const durationReady = room.current.duration > 0 && getLiveTime() >= room.current.duration - 4;
+    const needed = Math.max(1, Math.ceil(getRoomPopulation() * 0.5));
+    if (durationReady || room.endedVotes.size >= needed) {
+      playNext(false);
+    }
+  });
+
+  socket.on("viewer_add_link", async ({ url, clientToken }, cb) => {
+    if (!room.isOpen) return cb && cb({ ok: false });
+    const item = await addItemToRoom(url, "Viewer", String(clientToken || ""));
     if (cb) cb(item ? { ok: true, id: item.id } : { ok: false });
   });
 
-  socket.on("remove_own_item", ({ roomId, id, clientToken }) => {
-    const room = rooms.get(roomId);
-    if (!room || !clientToken) return;
+  socket.on("remove_own_item", ({ id, clientToken }) => {
+    if (!clientToken) return;
     const before = room.playlist.length;
     room.playlist = room.playlist.filter((i) => !(i.id === id && i.clientToken && i.clientToken === clientToken));
     if (room.playlist.length !== before) {
-      io.to(room.id).emit("room_state", serializeRoom(room));
+      io.to(room.id).emit("room_state", serializeRoom());
     }
   });
 
-  socket.on("vote_skip", ({ roomId }) => {
-    const room = rooms.get(roomId);
-    if (!room || !room.current || !room.settings.allowVoteSkip || !room.settings.showVoteSkipBtn) return;
+  socket.on("vote_skip", () => {
+    if (!room.current || !room.settings.allowVoteSkip || !room.settings.showVoteSkipBtn) return;
     room.skipVotes.add("web:" + socket.id);
-    if (room.skipVotes.size >= getSkipThreshold(room)) playNext(room, true);
-    else io.to(room.id).emit("room_state", serializeRoom(room));
+    if (room.skipVotes.size >= getSkipThreshold()) playNext(true);
+    else io.to(room.id).emit("room_state", serializeRoom());
   });
 
-  socket.on("sync_playback", ({ roomId, hostToken, isPlaying, currentTime }) => {
-    const room = rooms.get(roomId);
-    if (!room || room.hostToken !== hostToken || !room.current) return;
+  socket.on("sync_playback", ({ hostToken, isPlaying, currentTime }) => {
+    if (!HOST_KEY || hostToken !== HOST_KEY || !room.current) return;
     room.isPlaying = Boolean(isPlaying);
     room.currentTime = Number(currentTime) || 0;
     room.updatedAt = Date.now();
+    if (room.isPlaying) scheduleAutoAdvance();
+    else clearDurationTimer();
     socket.to(room.id).emit("playback_sync", {
       isPlaying: room.isPlaying,
       currentTime: room.currentTime,
     });
   });
 
-  socket.on("host_action", async ({ roomId, hostToken, action, payload }) => {
-    const room = rooms.get(roomId);
-    if (!room || room.hostToken !== hostToken) return;
-    if (action === "connect_channel") await connectTwitchChannel(room, payload.channel);
-    if (action === "add_link") await addItemToRoom(room, payload.url, "Host");
-    if (action === "skip_next") playNext(room, !payload?.natural);
-    if (action === "play_prev") playPrev(room);
+  socket.on("host_action", async ({ hostToken, action, payload }) => {
+    if (!HOST_KEY || hostToken !== HOST_KEY) return;
+    if (action === "connect_channel") await connectTwitchChannel(payload.channel);
+    if (action === "add_link") await addItemToRoom(payload.url, "Host");
+    if (action === "skip_next") playNext(!payload?.natural);
+    if (action === "play_prev") playPrev();
     if (action === "remove_item") {
       room.playlist = room.playlist.filter((i) => i.id !== payload.id);
-      io.to(room.id).emit("room_state", serializeRoom(room));
+      io.to(room.id).emit("room_state", serializeRoom());
     }
     if (action === "move_item") {
       const idx = room.playlist.findIndex((i) => i.id === payload.id);
@@ -382,28 +474,33 @@ io.on("connection", (socket) => {
         const temp = room.playlist[idx];
         room.playlist[idx] = room.playlist[target];
         room.playlist[target] = temp;
-        io.to(room.id).emit("room_state", serializeRoom(room));
+        io.to(room.id).emit("room_state", serializeRoom());
       }
     }
     if (action === "play_from_history") {
       const idx = room.history.findIndex((i) => i.id === payload.id);
       if (idx !== -1) {
+        clearDurationTimer();
         const [picked] = room.history.splice(idx, 1);
         if (room.current) room.playlist.unshift(room.current);
-        room.current = { ...picked, id: crypto.randomUUID(), addedAt: Date.now() };
+        room.current = { ...picked, id: crypto.randomUUID(), addedAt: Date.now(), duration: 0 };
         room.isPlaying = true;
         room.currentTime = 0;
         room.updatedAt = Date.now();
         room.skipVotes.clear();
-        io.to(room.id).emit("room_state", serializeRoom(room));
+        room.endedVotes.clear();
+        room.reportedDurations.clear();
+        io.to(room.id).emit("room_state", serializeRoom());
       }
     }
-    if (action === "clear_playlist") { room.playlist = []; io.to(room.id).emit("room_state", serializeRoom(room)); }
-    if (action === "toggle_open") { room.isOpen = !room.isOpen; io.to(room.id).emit("room_state", serializeRoom(room)); }
-    if (action === "toggle_autoplay") { room.autoplay = !room.autoplay; io.to(room.id).emit("room_state", serializeRoom(room)); }
-    if (action === "update_settings") { room.settings = { ...room.settings, ...payload }; io.to(room.id).emit("room_state", serializeRoom(room)); }
+    if (action === "clear_playlist") { room.playlist = []; io.to(room.id).emit("room_state", serializeRoom()); }
+    if (action === "toggle_open") { room.isOpen = !room.isOpen; io.to(room.id).emit("room_state", serializeRoom()); }
+    if (action === "toggle_autoplay") { room.autoplay = !room.autoplay; io.to(room.id).emit("room_state", serializeRoom()); }
+    if (action === "update_settings") { room.settings = { ...room.settings, ...payload }; io.to(room.id).emit("room_state", serializeRoom()); }
   });
 });
+
+connectTwitchChannel(DEFAULT_CHANNEL);
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => console.log("Running on port " + PORT));

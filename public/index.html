@@ -9,8 +9,6 @@
     .hidden { display: none !important; }
     button { cursor: pointer; border: none; border-radius: 5px; color: #fff; font-weight: 600; padding: 7px 12px; white-space: nowrap; }
     input[type="text"], input[type="number"] { background: #2f3136; color: #fff; border: 1px solid #40444b; border-radius: 5px; padding: 7px 10px; outline: none; }
-    #landingScreen { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; text-align: center; }
-    .card { background: #202225; padding: 24px; border-radius: 10px; border: 1px solid #2f3136; width: 350px; display: flex; flex-direction: column; gap: 12px; }
     .btn-blue { background: #2563eb; } .btn-purple { background: #9333ea; } .btn-gray { background: #374151; }
     .btn-yellow { background: #ca8a04; color: #000; } .btn-green { background: #16a34a; }
     #roomApp { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
@@ -40,28 +38,17 @@
   </style>
 </head>
 <body>
-  <div id="landingScreen">
-    <img src="/logo.png" alt="" onerror="this.style.display='none'" style="width:72px;height:72px;object-fit:contain;border-radius:10px;" />
-    <h1 style="color:#facc15;font-size:34px;">erobb221 Offline Chat</h1>
-    <p style="color:#b9bbbe;">Create a synced watch room and connect Twitch chat to queue videos with <code>!r</code>.</p>
-    <div class="card">
-      <input id="customRoomInput" type="text" placeholder="Optional room name (e.g. erobb)" />
-      <button id="createRoomBtn" class="btn-blue" style="padding:12px;font-size:15px;">+ Create Room</button>
-    </div>
-    <p id="landingError" style="color:#f87171;" class="hidden"></p>
-  </div>
-  <div id="roomApp" class="hidden">
+  <div id="roomApp">
     <header>
       <div class="row">
         <a href="/" class="row" style="color:#facc15;font-weight:700;font-size:18px;text-decoration:none;">
           <img src="/logo.png" alt="" onerror="this.style.display='none'" style="width:28px;height:28px;object-fit:contain;border-radius:6px;" />
           <span>erobb221 Offline Chat</span>
         </a>
-        <span id="roomBadge" style="background:#2f3136;padding:3px 8px;border-radius:4px;font-size:12px;"></span>
         <span id="viewerCountBadge" style="background:#dc2626;color:#fff;padding:3px 8px;border-radius:4px;font-size:12px;font-weight:600;">👥 1</span>
       </div>
       <div class="row">
-        <span id="statusBadge" class="badge red">Not connected :(</span>
+        <span id="statusBadge" class="badge red">Connecting...</span>
         <div id="channelConnectBox" class="hidden row">
           <input id="channelInput" type="text" placeholder="Twitch channel name..." />
           <button class="btn-purple" onclick="connectChannel()">Connect</button>
@@ -86,7 +73,7 @@
         <div class="side-top">
           <p class="side-cmds">Add: <code>!r [link]</code> · Remove: <code>!remove</code> · Skip: <code>!s</code></p>
           <div id="closedBanner" class="hidden" style="background:#7f1d1d;color:#fecaca;padding:5px 8px;border-radius:4px;font-size:12px;font-weight:600;text-align:center;">🔒 Playlist is Closed</div>
-          <div id="manualAddBox" class="hidden row">
+          <div id="manualAddBox" class="row">
             <input id="manualLinkInput" type="text" placeholder="Link" style="flex:1;" />
             <button class="btn-gray" onclick="addManualLink()">+ Add</button>
           </div>
@@ -138,6 +125,7 @@
         <strong>Playlist limits</strong>
         <div style="display:flex;justify-content:space-between;"><span>Max playlist size (0 = Unlim)</span><input id="set_maxSize" type="number" value="0" style="width:70px;" /></div>
         <div style="display:flex;justify-content:space-between;"><span>Block user after X skipped vids (0 = Off)</span><input id="set_maxSkips" type="number" value="0" style="width:70px;" /></div>
+        <div style="display:flex;justify-content:space-between;"><span>Repeat cooldown (mins, 0 = Off)</span><input id="set_repeatCooldown" type="number" value="120" style="width:70px;" /></div>
       </div>
       <div class="box">
         <strong>Chat Commands</strong>
@@ -154,22 +142,6 @@
   </div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script>
-    const customInput = document.getElementById("customRoomInput");
-    const createBtn = document.getElementById("createRoomBtn");
-    createBtn.onclick = async function () {
-      const customName = customInput.value;
-      const res = await fetch("/api/create-room", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ customName }),
-      });
-      const data = await res.json();
-      localStorage.setItem("host_" + data.roomId, data.hostToken);
-      window.location.href = "/?room=" + data.roomId;
-    };
-    customInput.addEventListener("keydown", (e) => { if (e.key === "Enter") createBtn.click(); });
-  </script>
   <script src="https://www.youtube.com/iframe_api"></script>
   <script src="/app.js"></script>
 </body>
