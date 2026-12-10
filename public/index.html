@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Playlist Room</title>
+  <title>erobb221 Offline Chat</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; }
     body { background: #18191c; color: #fff; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
@@ -38,10 +38,11 @@
 </head>
 <body>
   <div id="landingScreen">
-    <h1 style="color:#facc15;font-size:34px;">Playlist Watch Party</h1>
-    <p style="color:#b9bbbe;">Create a synced watch room and connect any Twitch chat to queue videos with <code>!request</code> or <code>!r</code>.</p>
+    <img src="/logo.png" alt="" onerror="this.style.display='none'" style="width:72px;height:72px;object-fit:contain;border-radius:10px;" />
+    <h1 style="color:#facc15;font-size:34px;">erobb221 Offline Chat</h1>
+    <p style="color:#b9bbbe;">Create a synced watch room and connect Twitch chat to queue videos with <code>!request</code> or <code>!r</code>.</p>
     <div class="card">
-      <input id="customRoomInput" type="text" placeholder="Optional room name (e.g. dumb)" />
+      <input id="customRoomInput" type="text" placeholder="Optional room name (e.g. erobb)" />
       <button id="createRoomBtn" class="btn-blue" style="padding:12px;font-size:15px;">+ Create Room</button>
     </div>
     <p id="landingError" style="color:#f87171;" class="hidden"></p>
@@ -49,7 +50,10 @@
   <div id="roomApp" class="hidden">
     <header>
       <div class="row">
-        <a href="/" style="color:#facc15;font-weight:700;font-size:18px;text-decoration:none;">Playlist</a>
+        <a href="/" class="row" style="color:#facc15;font-weight:700;font-size:18px;text-decoration:none;">
+          <img src="/logo.png" alt="" onerror="this.style.display='none'" style="width:28px;height:28px;object-fit:contain;border-radius:6px;" />
+          <span>erobb221 Offline Chat</span>
+        </a>
         <span id="roomBadge" style="background:#2f3136;padding:3px 8px;border-radius:4px;font-size:12px;"></span>
         <span id="viewerCountBadge" style="background:#dc2626;color:#fff;padding:3px 8px;border-radius:4px;font-size:12px;font-weight:600;">👥 1</span>
       </div>
@@ -71,7 +75,8 @@
       </section>
       <aside>
         <div class="side-top">
-          <p>Add songs or videos using <code>!request [link]</code> or <code>!r [link]</code></p>
+          <p>Queue: <code>!request [link]</code> or <code>!r [link]</code> · Skip: <code>!vs</code></p>
+          <div id="closedBanner" class="hidden" style="background:#7f1d1d;color:#fecaca;padding:5px 8px;border-radius:4px;font-size:12px;font-weight:600;text-align:center;">🔒 Playlist is Closed</div>
           <div id="manualAddBox" class="hidden row">
             <input id="manualLinkInput" type="text" placeholder="Link" style="flex:1;" />
             <button class="btn-gray" onclick="addManualLink()">+ Add</button>
@@ -89,11 +94,11 @@
         <button id="settingsBtn" class="hidden btn-blue" onclick="toggleSettings(true)">⚙ Settings</button>
         <div class="row" style="background:#2f3136;padding:3px 6px;border-radius:5px;">
           <input id="shareUrlInput" readonly style="border:none;width:120px;font-size:12px;padding:2px;" />
-          <button class="btn-yellow" style="padding:3px 8px;font-size:11px;" onclick="copyRoomLink()">Copy</button>
+          <button id="copyBtn" class="btn-yellow" style="padding:3px 8px;font-size:11px;" onclick="copyRoomLink()">Copy</button>
         </div>
         <div><div style="font-size:11px;color:#9ca3af;">Now playing</div><div id="nowPlayingText" style="font-weight:600;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Nothing</div></div>
         <div><div style="font-size:11px;color:#9ca3af;">Requested by</div><div id="requestedByText" style="font-weight:600;">No one</div></div>
-        <div><div style="font-size:11px;color:#9ca3af;">Skip votes</div><div id="voteSkipBadge" style="font-weight:600;">0/0</div></div>
+        <div><div id="voteSkipLabel" style="font-size:11px;color:#9ca3af;">Skip votes (!vs)</div><div id="voteSkipBadge" style="font-weight:600;">0/0</div></div>
       </div>
       <div id="hostControls" class="hidden row">
         <button class="btn-yellow" onclick="sendHostAction('clear_playlist')">Clear playlist</button>
@@ -144,8 +149,10 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script>
-    document.getElementById("createRoomBtn").onclick = async function () {
-      const customName = document.getElementById("customRoomInput").value;
+    const customInput = document.getElementById("customRoomInput");
+    const createBtn = document.getElementById("createRoomBtn");
+    createBtn.onclick = async function () {
+      const customName = customInput.value;
       const res = await fetch("/api/create-room", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -155,6 +162,7 @@
       localStorage.setItem("host_" + data.roomId, data.hostToken);
       window.location.href = "/?room=" + data.roomId;
     };
+    customInput.addEventListener("keydown", (e) => { if (e.key === "Enter") createBtn.click(); });
   </script>
   <script src="https://www.youtube.com/iframe_api"></script>
   <script src="/app.js"></script>

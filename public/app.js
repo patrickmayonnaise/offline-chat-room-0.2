@@ -15,6 +15,13 @@ document.addEventListener("click", () => {
   userHasInteracted = true;
 }, { once: true });
 
+document.addEventListener("DOMContentLoaded", () => {
+  const chInput = document.getElementById("channelInput");
+  if (chInput) chInput.addEventListener("keydown", (e) => { if (e.key === "Enter") connectChannel(); });
+  const linkInput = document.getElementById("manualLinkInput");
+  if (linkInput) linkInput.addEventListener("keydown", (e) => { if (e.key === "Enter") addManualLink(); });
+});
+
 const socket = typeof io !== "undefined" ? io() : null;
 if (roomId && socket) socket.emit("join_room", { roomId, hostToken });
 
@@ -146,7 +153,12 @@ function addManualLink() {
 }
 
 function copyRoomLink() {
-  navigator.clipboard.writeText(window.location.href);
+  navigator.clipboard.writeText(window.location.href).then(() => {
+    const btn = document.getElementById("copyBtn");
+    if (!btn) return;
+    btn.textContent = "Copied!";
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  }).catch(() => {});
 }
 
 function toggleSettings(show) {
@@ -390,6 +402,7 @@ function renderState(state) {
   badge.textContent = state.connected ? "Connected: #" + state.channel : "Not connected :(";
   badge.className = state.connected ? "badge green" : "badge red";
   document.getElementById("viewerCountBadge").textContent = "👥 " + (state.viewerCount || 1);
+  document.getElementById("closedBanner").classList.toggle("hidden", state.isOpen);
 
   const empty = document.getElementById("emptyState");
   const player = document.getElementById("playerContainer");
@@ -411,6 +424,9 @@ function renderState(state) {
 
   document.getElementById("openToggleBtn").textContent = state.isOpen ? "Open Playlist" : "Closed Playlist";
   document.getElementById("autoplayBtn").textContent = "Autoplay: " + (state.autoplay ? "ON" : "OFF");
+
+  const skipCmd = (state.settings && (state.settings.skipCmd2 || state.settings.skipCmd1)) || "!vs";
+  document.getElementById("voteSkipLabel").textContent = "Skip votes (" + skipCmd + ")";
   const threshold = state.skipThreshold || state.settings.skipAfterVotes;
   document.getElementById("voteSkipBadge").textContent = state.current ? state.skipVotesCount + "/" + threshold : "0/0";
   document.getElementById("queueCount").textContent = state.playlist.length;
