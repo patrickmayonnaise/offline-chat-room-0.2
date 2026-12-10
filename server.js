@@ -21,8 +21,7 @@ function createDefaultRoom(roomId, hostToken) {
     skippedCounts: new Map(),
     settings: {
       platforms: {
-        streamable: true, tiktok: false, vimeo: false,
-        twitchClips: false, twitchLive: false, twitchVods: false,
+        streamable: true,
         youtubeLive: true, youtubeShorts: true, youtubeVideos: true,
         directAudio: true, directVideo: true,
       },
@@ -88,12 +87,7 @@ function isSupportedUrl(url, settings) {
     if (path.startsWith("/live/")) return p.youtubeLive;
     return p.youtubeVideos;
   }
-  if (host === "clips.twitch.tv" || (host === "twitch.tv" && path.includes("/clip/"))) return p.twitchClips;
-  if (host === "twitch.tv" && path.startsWith("/videos/")) return p.twitchVods;
-  if (host === "twitch.tv" && path.length > 1) return p.twitchLive;
-  if (host === "vimeo.com") return p.vimeo;
   if (host === "streamable.com") return p.streamable;
-  if (host === "tiktok.com") return p.tiktok;
   if (/\.(mp4|webm|ogg)$/i.test(path)) return p.directVideo;
   if (/\.(mp3|wav|m4a)$/i.test(path)) return p.directAudio;
   return false;
@@ -137,20 +131,6 @@ async function fetchMediaMetadata(url) {
     return { title, thumbnail, directUrl };
   }
 
-  let oembed = "";
-  if (/vimeo\.com/i.test(url)) oembed = `https://vimeo.com/api/oembed.json?url=${encodeURIComponent(url)}`;
-  else if (/tiktok\.com/i.test(url)) oembed = `https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`;
-
-  if (oembed) {
-    try {
-      const res = await fetch(oembed);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.title) title = data.title;
-        if (data.thumbnail_url) thumbnail = normalizeUrl(data.thumbnail_url);
-      }
-    } catch {}
-  }
   return { title, thumbnail, directUrl };
 }
 
@@ -302,14 +282,6 @@ io.on("connection", (socket) => {
         setTimeout(() => io.to(roomId).emit("room_state", serializeRoom(room)), 50);
       }
     }
-  });
-
-  socket.on("vote_skip", ({ roomId }) => {
-    const room = rooms.get(roomId);
-    if (!room || !room.current || !room.settings.allowVoteSkip) return;
-    room.skipVotes.add("web:" + socket.id);
-    if (room.skipVotes.size >= getSkipThreshold(room)) playNext(room, true);
-    else io.to(room.id).emit("room_state", serializeRoom(room));
   });
 
   socket.on("sync_playback", ({ roomId, hostToken, isPlaying, currentTime }) => {

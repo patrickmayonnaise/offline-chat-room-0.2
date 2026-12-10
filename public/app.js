@@ -194,11 +194,6 @@ function saveSettings() {
   sendHostAction("update_settings", {
     platforms: {
       streamable: document.getElementById("plat_streamable").checked,
-      tiktok: document.getElementById("plat_tiktok").checked,
-      vimeo: document.getElementById("plat_vimeo").checked,
-      twitchClips: document.getElementById("plat_twitchClips").checked,
-      twitchLive: document.getElementById("plat_twitchLive").checked,
-      twitchVods: document.getElementById("plat_twitchVods").checked,
       youtubeLive: document.getElementById("plat_youtubeLive").checked,
       youtubeShorts: document.getElementById("plat_youtubeShorts").checked,
       youtubeVideos: document.getElementById("plat_youtubeVideos").checked,
@@ -235,7 +230,6 @@ function getYouTubeId(url) {
 function mountPlayer(url, state) {
   cleanupPlayers();
   const container = document.getElementById("playerContainer");
-  const host = window.location.hostname || "localhost";
 
   const directUrl = state.current && state.current.directUrl;
   if (directUrl || /\.(mp4|webm|ogg)(\?.*)?$/i.test(url)) {
@@ -324,44 +318,9 @@ function mountPlayer(url, state) {
     return;
   }
 
-  const clip = url.match(/(?:clips\.twitch\.tv\/|twitch\.tv\/[^/]+\/clip\/)([a-zA-Z0-9_-]+)/);
-  if (clip) {
-    const src = "https://clips.twitch.tv/embed?clip=" + clip[1] + "&parent=" + host + "&autoplay=true";
-    container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allowfullscreen></iframe>';
-    return;
-  }
-
-  const vod = url.match(/twitch\.tv\/videos\/(\d+)/);
-  if (vod) {
-    const src = "https://player.twitch.tv/?video=" + vod[1] + "&parent=" + host + "&autoplay=true";
-    container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allowfullscreen></iframe>';
-    return;
-  }
-
-  const live = url.match(/twitch\.tv\/([a-zA-Z0-9_]+)(?:\/?(?:\?.*)?)$/);
-  if (live) {
-    const src = "https://player.twitch.tv/?channel=" + live[1] + "&parent=" + host + "&autoplay=true";
-    container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allowfullscreen></iframe>';
-    return;
-  }
-
   const streamable = url.match(/streamable\.com\/(?:e\/)?([a-zA-Z0-9]+)/);
   if (streamable) {
     const src = "https://streamable.com/e/" + streamable[1] + "?autoplay=1";
-    container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allowfullscreen></iframe>';
-    return;
-  }
-
-  const vimeo = url.match(/vimeo\.com\/(\d+)/);
-  if (vimeo) {
-    const src = "https://player.vimeo.com/video/" + vimeo[1] + "?autoplay=1";
-    container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allow="autoplay; fullscreen" allowfullscreen></iframe>';
-    return;
-  }
-
-  const tiktok = url.match(/tiktok\.com\/@[^/]+\/video\/(\d+)/);
-  if (tiktok) {
-    const src = "https://www.tiktok.com/embed/v2/" + tiktok[1];
     container.innerHTML = '<iframe src="' + src + '" style="width:100%;height:100%;border:0;" allowfullscreen></iframe>';
     return;
   }
