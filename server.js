@@ -94,8 +94,8 @@ function isSupportedUrl(url, settings) {
   if (host === "vimeo.com") return p.vimeo;
   if (host === "streamable.com") return p.streamable;
   if (host === "tiktok.com") return p.tiktok;
-  if (/\.(mp4|webm|ogg)\$/i.test(path)) return p.directVideo;
-  if (/\.(mp3|wav|m4a)\$/i.test(path)) return p.directAudio;
+  if (/\.(mp4|webm|ogg)$/i.test(path)) return p.directVideo;
+  if (/\.(mp3|wav|m4a)$/i.test(path)) return p.directAudio;
   return false;
 }
 
@@ -205,6 +205,17 @@ function playNext(room, wasSkipped = false) {
     room.current = null;
     room.isPlaying = false;
   }
+  io.to(room.id).emit("room_state", serializeRoom(room));
+}
+
+function playPrev(room) {
+  if (room.history.length === 0) return;
+  if (room.current) room.playlist.unshift(room.current);
+  room.current = room.history.shift();
+  room.skipVotes.clear();
+  room.currentTime = 0;
+  room.updatedAt = Date.now();
+  room.isPlaying = true;
   io.to(room.id).emit("room_state", serializeRoom(room));
 }
 
@@ -319,6 +330,7 @@ io.on("connection", (socket) => {
     if (action === "connect_channel") await connectTwitchChannel(room, payload.channel);
     if (action === "add_link") await addItemToRoom(room, payload.url, "Host");
     if (action === "skip_next") playNext(room, !payload?.natural);
+    if (action === "play_prev") playPrev(room);
     if (action === "remove_item") {
       room.playlist = room.playlist.filter((i) => i.id !== payload.id);
       io.to(room.id).emit("room_state", serializeRoom(room));
