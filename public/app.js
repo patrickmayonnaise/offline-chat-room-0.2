@@ -1,6 +1,14 @@
 const params = new URLSearchParams(window.location.search);
 let roomId = params.get("room");
 let hostToken = roomId ? (localStorage.getItem("host_" + roomId) || "") : "";
+let clientToken = localStorage.getItem("viewer_token") || "";
+if (!clientToken) {
+  clientToken = (typeof crypto !== "undefined" && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : Math.random().toString(36).slice(2) + Date.now().toString(36);
+  localStorage.setItem("viewer_token", clientToken);
+}
+
 let isHost = false;
 let activeTab = "playlist";
 let currentState = null;
@@ -11,6 +19,24 @@ let pendingYtInit = null;
 let directMediaEl = null;
 let userHasInteracted = false;
 let skipToastTimer = null;
+
+function getMyItemIds() {
+  if (!roomId) return [];
+  try {
+    return JSON.parse(localStorage.getItem("my_items_" + roomId) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+function saveMyItemId(id) {
+  if (!roomId || !id) return;
+  const list = getMyItemIds();
+  if (!list.includes(id)) {
+    list.push(id);
+    localStorage.setItem("my_items_" + roomId, JSON.stringify(list.slice(-100)));
+  }
+}
 
 document.addEventListener("click", () => {
   userHasInteracted = true;
@@ -163,6 +189,10 @@ function sendHostAction(action, payload = {}) {
   if (socket) socket.emit("host_action", { roomId, hostToken, action, payload });
 }
 
+function removeOwnItem(id) {
+  if (socket) socket.emit("remove_own_item", { roomId, id, clientToken });
+}
+
 function sendVoteSkip() {
   if (socket) socket.emit("vote_skip", { roomId });
 }
@@ -173,10 +203,19 @@ function connectChannel() {
 
 function addManualLink() {
   const input = document.getElementById("manualLinkInput");
-  if (input.value.trim()) {
-    sendHostAction("add_link", { url: input.value.trim() });
-    input.value = "";
+  const url = input.value.trim();
+  if (!url) return;
+  if (isHost) {
+    sendHostAction("add_link", { url });
+  } else if (socket) {
+    socket.emit("viewer_add_link", { roomId, url, clientToken }, (res) => {
+      if (res && res.ok && res.id) {
+        saveMyItemId(res.id);
+        renderList();
+      }
+    });
   }
+  input.value = "";
 }
 
 function copyRoomLink() {
@@ -204,7 +243,7 @@ function toggleSettings(show) {
     document.getElementById("set_allowVoteSkip").checked = Boolean(s.allowVoteSkip);
     document.getElementById("set_showVoteSkipBtn").checked = Boolean(s.showVoteSkipBtn);
     document.getElementById("set_skip1").value = s.skipCmd1 ?? "!voteskip";
-    document.getElementById("set_skip2").value = s.skipCmd2 ?? "!vs";
+    document.getElementById("set_skip2").value = s.skipCmd2 ?? "!s";
     document.getElementById("set_skipVotes").value = s.skipAfterVotes ?? 7;
     document.getElementById("set_skipPercent").value = s.skipVotePercent ?? 50;
   }
@@ -392,6 +431,7 @@ function renderState(state) {
   badge.className = state.connected ? "badge green" : "badge red";
   document.getElementById("viewerCountBadge").textContent = "👥 " + (state.viewerCount || 1);
   document.getElementById("closedBanner").classList.toggle("hidden", state.isOpen);
+  document.getElementById("manualAddBox").classList.toggle("hidden", !isHost && !state.isOpen);
 
   const empty = document.getElementById("emptyState");
   const player = document.getElementById("playerContainer");
@@ -414,7 +454,7 @@ function renderState(state) {
   document.getElementById("openToggleBtn").textContent = state.isOpen ? "Open Playlist" : "Closed Playlist";
   document.getElementById("autoplayBtn").textContent = "Autoplay: " + (state.autoplay ? "ON" : "OFF");
 
-  const skipCmd = (state.settings && (state.settings.skipCmd2 || state.settings.skipCmd1)) || "!vs";
+  const skipCmd = (state.settings && (state.settings.skipCmd2 || state.settings.skipCmd1)) || "!s";
   document.getElementById("voteSkipLabel").textContent = "Skip votes (" + skipCmd + ")";
   const threshold = state.skipThreshold || state.settings.skipAfterVotes;
   document.getElementById("voteSkipBadge").textContent = state.current ? state.skipVotesCount + "/" + threshold : "0/0";
@@ -439,6 +479,7 @@ function renderList() {
     container.innerHTML = '<div style="color:#6b7280;text-align:center;margin-top:24px;">Empty</div>';
     return;
   }
+  const myIds = getMyItemIds();
   container.innerHTML = items.map((item, idx) => {
     const ytId = getYouTubeId(item.url);
     const thumbUrl = item.thumbnail || (ytId ? "https://i.ytimg.com/vi/" + ytId + "/mqdefault.jpg" : "");
@@ -447,8 +488,8 @@ function renderList() {
       : '<div style="width:80px;height:45px;border-radius:4px;flex-shrink:0;background:#18191c;display:flex;align-items:center;justify-content:center;color:#9ca3af;font-size:16px;">▶</div>';
 
     let controls = "";
+    const id = escapeHtml(item.id);
     if (isHost && activeTab === "playlist") {
-      const id = escapeHtml(item.id);
       const upBtn = idx > 0
         ? '<button class="btn-gray" style="padding:2px 5px;font-size:10px;" onclick="sendHostAction(\'move_item\',{id:\'' + id + '\',dir:-1})">▲</button>'
         : "";
@@ -457,8 +498,9 @@ function renderList() {
         : "";
       const delBtn = '<button class="btn-gray" style="padding:2px 6px;font-size:11px;" onclick="sendHostAction(\'remove_item\',{id:\'' + id + '\'})">✕</button>';
       controls = '<div style="display:flex;gap:3px;flex-shrink:0;">' + upBtn + downBtn + delBtn + '</div>';
+    } else if (!isHost && activeTab === "playlist" && myIds.includes(item.id)) {
+      controls = '<button class="btn-gray" style="padding:2px 6px;font-size:11px;flex-shrink:0;" onclick="removeOwnItem(\'' + id + '\')">✕</button>';
     } else if (isHost && activeTab === "history") {
-      const id = escapeHtml(item.id);
       controls = '<button class="btn-blue" style="padding:3px 8px;font-size:11px;flex-shrink:0;" onclick="sendHostAction(\'play_from_history\',{id:\'' + id + '\'})">▶</button>';
     }
 

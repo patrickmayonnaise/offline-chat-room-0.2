@@ -25,6 +25,9 @@
     code { background: #2f3136; color: #4ade80; padding: 3px 7px; border-radius: 4px; }
     aside { width: 320px; background: #202225; border-left: 1px solid #2f3136; display: flex; flex-direction: column; }
     .side-top { padding: 12px; border-bottom: 1px solid #2f3136; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+    .side-cmds { font-size: 11.5px; color: #d1d5db; white-space: nowrap; }
+    .side-cmds code { padding: 2px 5px; font-size: 11px; }
+    .cmd-grid { display: grid; grid-template-columns: repeat(3, auto); justify-content: center; gap: 10px 18px; margin: 16px 0 14px; font-size: 13px; color: #d1d5db; }
     .tabs { display: flex; border-bottom: 1px solid #2f3136; }
     .tab { flex: 1; background: transparent; color: #9ca3af; border-radius: 0; }
     .tab.active { color: #60a5fa; border-bottom: 2px solid #3b82f6; }
@@ -40,7 +43,7 @@
   <div id="landingScreen">
     <img src="/logo.png" alt="" onerror="this.style.display='none'" style="width:72px;height:72px;object-fit:contain;border-radius:10px;" />
     <h1 style="color:#facc15;font-size:34px;">erobb221 Offline Chat</h1>
-    <p style="color:#b9bbbe;">Create a synced watch room and connect Twitch chat to queue videos with <code>!request</code> or <code>!r</code>.</p>
+    <p style="color:#b9bbbe;">Create a synced watch room and connect Twitch chat to queue videos with <code>!r</code>.</p>
     <div class="card">
       <input id="customRoomInput" type="text" placeholder="Optional room name (e.g. erobb)" />
       <button id="createRoomBtn" class="btn-blue" style="padding:12px;font-size:15px;">+ Create Room</button>
@@ -68,15 +71,20 @@
     <main>
       <section class="player">
         <div id="emptyState">
-          <h1 style="font-size:44px;font-weight:300;margin-bottom:14px;">Nothing here</h1>
-          <p style="font-size:24px;color:#d1d5db;">Request something using <code>!request [link]</code> or <code>!r [link]</code></p>
-          <p style="font-size:14px;color:#9ca3af;margin-top:12px;">Supported: YouTube · Streamable · Direct Video/Audio (.mp4, .mp3)</p>
+          <h1 style="font-size:44px;font-weight:300;margin-bottom:12px;">Nothing here</h1>
+          <p style="font-size:22px;color:#d1d5db;">Request a video using <code>!r [link]</code></p>
+          <div class="cmd-grid">
+            <span>Add: <code>!r [link]</code></span>
+            <span>Remove: <code>!remove</code></span>
+            <span>Skip: <code>!s</code></span>
+          </div>
+          <p style="font-size:13px;color:#9ca3af;">Supported: YouTube · Streamable · Direct Video/Audio (.mp4, .mp3)</p>
         </div>
         <div id="playerContainer" class="hidden" style="width:100%;height:100%;"></div>
       </section>
       <aside>
         <div class="side-top">
-          <p>Queue: <code>!request [link]</code> · Remove: <code>!remove</code> · Skip: <code>!vs</code></p>
+          <p class="side-cmds">Add: <code>!r [link]</code> · Remove: <code>!remove</code> · Skip: <code>!s</code></p>
           <div id="closedBanner" class="hidden" style="background:#7f1d1d;color:#fecaca;padding:5px 8px;border-radius:4px;font-size:12px;font-weight:600;text-align:center;">🔒 Playlist is Closed</div>
           <div id="manualAddBox" class="hidden row">
             <input id="manualLinkInput" type="text" placeholder="Link" style="flex:1;" />
@@ -99,7 +107,7 @@
         </div>
         <div><div style="font-size:11px;color:#9ca3af;">Now playing</div><div id="nowPlayingText" style="font-weight:600;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Nothing</div></div>
         <div><div style="font-size:11px;color:#9ca3af;">Requested by</div><div id="requestedByText" style="font-weight:600;">No one</div></div>
-        <div><div id="voteSkipLabel" style="font-size:11px;color:#9ca3af;">Skip votes (!vs)</div><div id="voteSkipBadge" style="font-weight:600;">0/0</div></div>
+        <div><div id="voteSkipLabel" style="font-size:11px;color:#9ca3af;">Skip votes (!s)</div><div id="voteSkipBadge" style="font-weight:600;">0/0</div></div>
         <button id="voteSkipBtn" class="hidden btn-gray" onclick="sendVoteSkip()">Vote Skip</button>
       </div>
       <div id="hostControls" class="hidden row">
@@ -137,7 +145,7 @@
         <label><input type="checkbox" id="set_anyLink"> Add any supported link in chat to the playlist</label>
         <label><input type="checkbox" id="set_allowVoteSkip" checked> Allow viewers to vote skip</label>
         <label><input type="checkbox" id="set_showVoteSkipBtn"> Show Vote Skip button on site</label>
-        <div class="row"><input id="set_skip1" type="text" value="!voteskip" style="width:50%;" /><input id="set_skip2" type="text" value="!vs" style="width:50%;" /></div>
+        <div class="row"><input id="set_skip1" type="text" value="!voteskip" style="width:50%;" /><input id="set_skip2" type="text" value="!s" style="width:50%;" /></div>
         <div style="display:flex;justify-content:space-between;"><span>Skip at % of room (0 = use fixed)</span><input id="set_skipPercent" type="number" value="50" style="width:70px;" /></div>
         <div style="display:flex;justify-content:space-between;"><span>Fixed skip votes (if % is 0)</span><input id="set_skipVotes" type="number" value="7" style="width:70px;" /></div>
       </div>
