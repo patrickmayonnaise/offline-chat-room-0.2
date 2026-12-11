@@ -13,12 +13,16 @@
     .btn-blue { background: #2563eb; } .btn-purple { background: #9333ea; } .btn-gray { background: #374151; }
     .btn-yellow { background: #ca8a04; color: #000; } .btn-green { background: #16a34a; }
     #roomApp { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
-    header, footer { height: 52px; background: #202225; border-bottom: 1px solid #2f3136; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; }
-    footer { border-top: 1px solid #2f3136; border-bottom: none; font-size: 12px; flex-wrap: wrap; height: auto; min-height: 52px; padding: 6px 16px; gap: 8px; }
+    header, footer { min-height: 52px; background: #202225; border-bottom: 1px solid #2f3136; padding: 6px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    footer { border-top: 1px solid #2f3136; border-bottom: none; font-size: 12px; gap: 8px; }
     footer button { padding: 6px 10px; font-size: 12px; }
     .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .badge { padding: 4px 10px; border-radius: 5px; font-size: 13px; font-weight: 600; }
     .red { background: #dc2626; } .green { background: #16a34a; }
+    .header-rules { font-size: 12px; color: #d1d5db; background: #18191c; padding: 5px 12px; border-radius: 6px; border: 1px solid #2f3136; text-align: center; }
+    .header-rules strong { color: #facc15; }
+    .footer-info { font-size: 12px; color: #9ca3af; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .footer-info code { padding: 2px 5px; font-size: 11px; }
     main { flex: 1; display: flex; overflow: hidden; }
     .player { flex: 1; display: flex; align-items: center; justify-content: center; text-align: center; padding: 16px; min-height: 240px; }
     code { background: #2f3136; color: #4ade80; padding: 3px 7px; border-radius: 4px; }
@@ -56,6 +60,9 @@
         </a>
         <span id="viewerCountBadge" style="background:#dc2626;color:#fff;padding:3px 8px;border-radius:4px;font-size:12px;font-weight:600;">👥 1</span>
       </div>
+      <div class="header-rules">
+        <strong>Rules:</strong> Max 4 videos per person · Max 30m length · 1h repeat video cooldown · Skip at 60% (15s lock)
+      </div>
       <div class="row">
         <span id="statusBadge" class="badge red">Connecting...</span>
         <div id="channelConnectBox" class="hidden row">
@@ -73,7 +80,8 @@
             <span>Remove: <code>!remove</code></span>
             <span>Skip: <code>!s</code></span>
           </div>
-          <p style="font-size:13px;color:#9ca3af;">Supported: YouTube · Streamable · Direct Video/Audio (.mp4, .mp3)</p>
+          <p style="font-size:13px;color:#9ca3af;margin-bottom:8px;">Supported: YouTube · Streamable · Direct Video/Audio (.mp4, .mp3)</p>
+          <p style="font-size:12px;color:#6b7280;">Max 4 videos per person · Max video 30m · 1h repeat video cooldown</p>
         </div>
         <div id="playerContainer" class="hidden" style="width:100%;height:100%;"></div>
       </section>
@@ -98,13 +106,19 @@
       <div class="row">
         <button id="settingsBtn" class="hidden btn-blue" onclick="toggleSettings(true)">⚙ Settings</button>
         <div class="row" style="background:#2f3136;padding:3px 6px;border-radius:5px;">
-          <input id="shareUrlInput" readonly style="border:none;width:120px;font-size:12px;padding:2px;" />
+          <input id="shareUrlInput" readonly style="border:none;width:185px;font-size:12px;padding:2px;" />
           <button id="copyBtn" class="btn-yellow" style="padding:3px 8px;font-size:11px;" onclick="copyRoomLink()">Copy</button>
         </div>
-        <div><div style="font-size:11px;color:#9ca3af;">Now playing</div><div id="nowPlayingText" style="font-weight:600;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Nothing</div></div>
+        <div><div style="font-size:11px;color:#9ca3af;">Now playing</div><div id="nowPlayingText" style="font-weight:600;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Nothing</div></div>
         <div><div style="font-size:11px;color:#9ca3af;">Requested by</div><div id="requestedByText" style="font-weight:600;">No one</div></div>
         <div><div id="voteSkipLabel" style="font-size:11px;color:#9ca3af;">Skip votes (!s)</div><div id="voteSkipBadge" style="font-weight:600;">0/0</div></div>
         <button id="voteSkipBtn" class="hidden btn-gray" onclick="sendVoteSkip()">Vote Skip</button>
+      </div>
+      <div class="footer-info">
+        <span>Add: <code>!r [link]</code></span>
+        <span>Remove: <code>!remove</code> / <code>!remove #</code> / <code>!remove all</code></span>
+        <span>Skip: <code>!s</code></span>
+        <span>· Supported: YouTube, Streamable, .mp4/.mp3</span>
       </div>
       <div id="hostControls" class="hidden row">
         <button class="btn-yellow" onclick="sendHostAction('clear_playlist')">Clear playlist</button>
