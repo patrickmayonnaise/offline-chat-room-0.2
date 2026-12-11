@@ -28,6 +28,7 @@ function createMainRoom() {
     isPlaying: false,
     currentTime: 0,
     updatedAt: Date.now(),
+    startedAt: Date.now(),
     skipVotes: new Set(),
     endedVotes: new Set(),
     reportedDurations: new Map(),
@@ -41,12 +42,15 @@ function createMainRoom() {
         directAudio: true, directVideo: true,
       },
       maxPlaylistSize: 0,
+      maxPerUser: 4,
+      maxDurationMinutes: 30,
       maxSkipsPerUser: 0,
-      repeatCooldownMinutes: 120,
+      repeatCooldownMinutes: 60,
+      skipLockSeconds: 15,
       reqCmd1: "!request", reqCmd2: "!r", anyLinkInChat: false,
       allowVoteSkip: true, showVoteSkipBtn: false,
       skipCmd1: "!voteskip", skipCmd2: "!s",
-      skipAfterVotes: 7, skipVotePercent: 50,
+      skipAfterVotes: 7, skipVotePercent: 60,
     },
     tmiClient: null,
   };
@@ -87,6 +91,7 @@ function serializeRoom() {
     current: stripPrivateFields(room.current),
     isPlaying: room.isPlaying,
     currentTime: getLiveTime(),
+    startedAt: room.startedAt,
     skipVotesCount: room.skipVotes.size,
     skipThreshold: getSkipThreshold(),
     viewerCount: getRoomPopulation(),
@@ -136,10 +141,13 @@ function getMediaKey(url) {
   }
 }
 
-function isDuplicateOrOnCooldown(mediaKey) {
-  if (room.current && room.current.mediaKey === mediaKey) return true;
-  if (room.playlist.some((i) => i.mediaKey === mediaKey)) return true;
-
+function getDuplicateReason(mediaKey) {
+  if (room.current && room.current.mediaKey === mediaKey) {
+    return "⏳ That video is already playing";
+  }
+  if (room.playlist.some((i) => i.mediaKey === mediaKey)) {
+    return "⏳ That video is already in the queue";
+  }
   const cooldownMins = Number(room.settings.repeatCooldownMinutes) || 0;
   if (cooldownMins > 0) {
     const cooldownMs = cooldownMins * 60 * 1000;
@@ -148,9 +156,11 @@ function isDuplicateOrOnCooldown(mediaKey) {
       if (now - ts >= cooldownMs) room.recentMedia.delete(k);
     }
     const lastPlayed = room.recentMedia.get(mediaKey);
-    if (lastPlayed && now - lastPlayed < cooldownMs) return true;
+    if (lastPlayed && now - lastPlayed < cooldownMs) {
+      return `⏳ That video was just played (${cooldownMins}m cooldown)`;
+    }
   }
-  return false;
+  return "";
 }
 
 function normalizeUrl(u) {
@@ -213,13 +223,34 @@ function scheduleAutoAdvance() {
   }, remainingSec * 1000);
 }
 
-async function addItemToRoom(rawInput, requestedBy, clientToken = "") {
+function emitNotice(msg) {
+  if (msg) io.to(room.id).emit("room_notice", msg);
+}
+
+async function addItemToRoom(rawInput, requestedBy) {
   const url = extractUrl(rawInput);
-  if (!url || !room.isOpen || !isSupportedUrl(url, room.settings)) return null;
-  if (room.settings.maxPlaylistSize > 0 && room.playlist.length >= room.settings.maxPlaylistSize) return null;
+  if (!url) return null;
+  if (!room.isOpen) { emitNotice("🔒 Playlist is closed"); return null; }
+  if (!isSupportedUrl(url, room.settings)) { emitNotice("❌ Unsupported link"); return null; }
+  if (room.settings.maxPlaylistSize > 0 && room.playlist.length >= room.settings.maxPlaylistSize) {
+    emitNotice("🚫 Playlist is full");
+    return null;
+  }
+
+  if (requestedBy !== "Host" && room.settings.maxPerUser > 0) {
+    const userCount = room.playlist.filter((i) => i.requestedBy.toLowerCase() === requestedBy.toLowerCase()).length;
+    if (userCount >= room.settings.maxPerUser) {
+      emitNotice(`⚠ ${requestedBy}: Max ${room.settings.maxPerUser} videos in queue per person`);
+      return null;
+    }
+  }
 
   const mediaKey = getMediaKey(url);
-  if (isDuplicateOrOnCooldown(mediaKey)) return null;
+  const dupReason = getDuplicateReason(mediaKey);
+  if (dupReason) {
+    emitNotice(dupReason);
+    return null;
+  }
 
   if (requestedBy !== "Host" && room.settings.maxSkipsPerUser > 0) {
     const userSkips = room.skippedCounts.get(requestedBy.toLowerCase()) || 0;
@@ -227,7 +258,7 @@ async function addItemToRoom(rawInput, requestedBy, clientToken = "") {
   }
 
   const meta = await fetchMediaMetadata(url);
-  if (isDuplicateOrOnCooldown(mediaKey)) return null;
+  if (getDuplicateReason(mediaKey)) return null;
 
   const item = {
     id: crypto.randomUUID(),
@@ -237,7 +268,6 @@ async function addItemToRoom(rawInput, requestedBy, clientToken = "") {
     title: meta.title,
     thumbnail: meta.thumbnail,
     requestedBy,
-    clientToken,
     duration: 0,
     addedAt: Date.now(),
   };
@@ -249,6 +279,7 @@ async function addItemToRoom(rawInput, requestedBy, clientToken = "") {
     room.isPlaying = true;
     room.currentTime = 0;
     room.updatedAt = Date.now();
+    room.startedAt = Date.now();
     room.skipVotes.clear();
     room.endedVotes.clear();
     room.reportedDurations.clear();
@@ -275,6 +306,7 @@ function playNext(wasSkipped = false) {
   room.reportedDurations.clear();
   room.currentTime = 0;
   room.updatedAt = Date.now();
+  room.startedAt = Date.now();
   if (room.playlist.length > 0 && room.autoplay) {
     room.current = room.playlist.shift();
     room.isPlaying = true;
@@ -295,6 +327,7 @@ function playPrev() {
   room.reportedDurations.clear();
   room.currentTime = 0;
   room.updatedAt = Date.now();
+  room.startedAt = Date.now();
   room.isPlaying = true;
   io.to(room.id).emit("room_state", serializeRoom());
 }
@@ -375,6 +408,13 @@ async function connectTwitchChannel(channelName) {
       room.current &&
       ((skip1 && cmd === skip1) || (skip2 && cmd === skip2) || cmd === "!vs")
     ) {
+      const lockSec = Number(room.settings.skipLockSeconds) || 0;
+      const elapsedSec = (Date.now() - room.startedAt) / 1000;
+      if (lockSec > 0 && elapsedSec < lockSec) {
+        const left = Math.ceil(lockSec - elapsedSec);
+        emitNotice(`🔒 Skips unlock in ${left}s`);
+        return;
+      }
       room.skipVotes.add("twitch:" + user.toLowerCase());
       if (room.skipVotes.size >= getSkipThreshold()) playNext(true);
       else io.to(room.id).emit("room_state", serializeRoom());
@@ -406,9 +446,19 @@ io.on("connection", (socket) => {
     if (!room.current || room.current.id !== itemId) return;
     const d = Number(duration);
     if (!Number.isFinite(d) || d <= 0 || d > 43200) return;
+
     room.reportedDurations.set(socket.id, d);
     const vals = [...room.reportedDurations.values()].sort((a, b) => a - b);
-    room.current.duration = vals[Math.floor(vals.length / 2)];
+    const medianDur = vals[Math.floor(vals.length / 2)];
+    room.current.duration = medianDur;
+
+    const maxDurSec = (Number(room.settings.maxDurationMinutes) || 0) * 60;
+    if (maxDurSec > 0 && medianDur > maxDurSec && room.current.requestedBy !== "Host") {
+      emitNotice(`⏱ Skipped: Video is over ${room.settings.maxDurationMinutes}m limit`);
+      playNext(false);
+      return;
+    }
+
     scheduleAutoAdvance();
   });
 
@@ -422,23 +472,15 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("viewer_add_link", async ({ url, clientToken }, cb) => {
-    if (!room.isOpen) return cb && cb({ ok: false });
-    const item = await addItemToRoom(url, "Viewer", String(clientToken || ""));
-    if (cb) cb(item ? { ok: true, id: item.id } : { ok: false });
-  });
-
-  socket.on("remove_own_item", ({ id, clientToken }) => {
-    if (!clientToken) return;
-    const before = room.playlist.length;
-    room.playlist = room.playlist.filter((i) => !(i.id === id && i.clientToken && i.clientToken === clientToken));
-    if (room.playlist.length !== before) {
-      io.to(room.id).emit("room_state", serializeRoom());
-    }
-  });
-
   socket.on("vote_skip", () => {
     if (!room.current || !room.settings.allowVoteSkip || !room.settings.showVoteSkipBtn) return;
+    const lockSec = Number(room.settings.skipLockSeconds) || 0;
+    const elapsedSec = (Date.now() - room.startedAt) / 1000;
+    if (lockSec > 0 && elapsedSec < lockSec) {
+      const left = Math.ceil(lockSec - elapsedSec);
+      emitNotice(`🔒 Skips unlock in ${left}s`);
+      return;
+    }
     room.skipVotes.add("web:" + socket.id);
     if (room.skipVotes.size >= getSkipThreshold()) playNext(true);
     else io.to(room.id).emit("room_state", serializeRoom());
@@ -487,6 +529,7 @@ io.on("connection", (socket) => {
         room.isPlaying = true;
         room.currentTime = 0;
         room.updatedAt = Date.now();
+        room.startedAt = Date.now();
         room.skipVotes.clear();
         room.endedVotes.clear();
         room.reportedDurations.clear();

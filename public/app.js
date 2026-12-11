@@ -4,14 +4,6 @@ if (params.get("host")) {
   window.history.replaceState({}, "", "/");
 }
 let hostToken = localStorage.getItem("host_main") || "";
-let clientToken = localStorage.getItem("viewer_token") || "";
-if (!clientToken) {
-  clientToken = (typeof crypto !== "undefined" && crypto.randomUUID)
-    ? crypto.randomUUID()
-    : Math.random().toString(36).slice(2) + Date.now().toString(36);
-  localStorage.setItem("viewer_token", clientToken);
-}
-
 let isHost = false;
 let activeTab = "playlist";
 let currentState = null;
@@ -22,23 +14,7 @@ let pendingYtInit = null;
 let directMediaEl = null;
 let userHasInteracted = false;
 let skipToastTimer = null;
-
-function getMyItemIds() {
-  try {
-    return JSON.parse(localStorage.getItem("my_items_main") || "[]");
-  } catch {
-    return [];
-  }
-}
-
-function saveMyItemId(id) {
-  if (!id) return;
-  const list = getMyItemIds();
-  if (!list.includes(id)) {
-    list.push(id);
-    localStorage.setItem("my_items_main", JSON.stringify(list.slice(-100)));
-  }
-}
+let noticeTimer = null;
 
 document.addEventListener("click", () => {
   userHasInteracted = true;
@@ -50,6 +26,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const linkInput = document.getElementById("manualLinkInput");
   if (linkInput) linkInput.addEventListener("keydown", (e) => { if (e.key === "Enter") addManualLink(); });
 });
+
+setInterval(updateSkipDisplay, 500);
 
 const socket = typeof io !== "undefined" ? io() : null;
 if (socket) socket.emit("join_room", { hostToken });
@@ -68,6 +46,7 @@ if (socket) {
   });
 
   socket.on("room_state", (state) => renderState(state));
+  socket.on("room_notice", (msg) => showNotice(msg));
 
   socket.on("playback_sync", ({ isPlaying, currentTime }) => {
     if (isHost) return;
@@ -82,6 +61,17 @@ window.onYouTubeIframeAPIReady = function () {
     fn();
   }
 };
+
+function showNotice(msg) {
+  const el = document.getElementById("noticeBanner");
+  if (!el || !msg) return;
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  if (noticeTimer) clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => {
+    el.classList.add("hidden");
+  }, 3500);
+}
 
 function showUnmutePrompt(onUnmute) {
   const container = document.getElementById("playerContainer");
@@ -120,6 +110,27 @@ function showSkipBanner(votes, threshold) {
     const el = document.getElementById("skipToast");
     if (el) el.remove();
   }, 3500);
+}
+
+function updateSkipDisplay() {
+  const badge = document.getElementById("voteSkipBadge");
+  if (!badge || !currentState) return;
+  if (!currentState.current) {
+    badge.textContent = "0/0";
+    badge.style.color = "#fff";
+    return;
+  }
+  const lockSec = (currentState.settings && Number(currentState.settings.skipLockSeconds)) || 0;
+  const elapsed = (Date.now() - (currentState.startedAt || Date.now())) / 1000;
+  if (lockSec > 0 && elapsed < lockSec) {
+    const left = Math.ceil(lockSec - elapsed);
+    badge.textContent = "🔒 " + left + "s";
+    badge.style.color = "#facc15";
+  } else {
+    const threshold = currentState.skipThreshold || currentState.settings.skipAfterVotes;
+    badge.textContent = currentState.skipVotesCount + "/" + threshold;
+    badge.style.color = "#fff";
+  }
 }
 
 function emitSync(isPlaying, currentTime) {
@@ -182,10 +193,6 @@ function sendHostAction(action, payload = {}) {
   if (socket) socket.emit("host_action", { hostToken, action, payload });
 }
 
-function removeOwnItem(id) {
-  if (socket) socket.emit("remove_own_item", { id, clientToken });
-}
-
 function sendVoteSkip() {
   if (socket) socket.emit("vote_skip");
 }
@@ -196,19 +203,10 @@ function connectChannel() {
 
 function addManualLink() {
   const input = document.getElementById("manualLinkInput");
-  const url = input.value.trim();
-  if (!url) return;
-  if (isHost) {
-    sendHostAction("add_link", { url });
-  } else if (socket) {
-    socket.emit("viewer_add_link", { url, clientToken }, (res) => {
-      if (res && res.ok && res.id) {
-        saveMyItemId(res.id);
-        renderList();
-      }
-    });
+  if (isHost && input.value.trim()) {
+    sendHostAction("add_link", { url: input.value.trim() });
+    input.value = "";
   }
-  input.value = "";
 }
 
 function copyRoomLink() {
@@ -229,8 +227,11 @@ function toggleSettings(show) {
       if (el) el.checked = Boolean(p[key]);
     }
     document.getElementById("set_maxSize").value = s.maxPlaylistSize ?? 0;
+    document.getElementById("set_maxPerUser").value = s.maxPerUser ?? 4;
+    document.getElementById("set_maxDuration").value = s.maxDurationMinutes ?? 30;
     document.getElementById("set_maxSkips").value = s.maxSkipsPerUser ?? 0;
-    document.getElementById("set_repeatCooldown").value = s.repeatCooldownMinutes ?? 120;
+    document.getElementById("set_repeatCooldown").value = s.repeatCooldownMinutes ?? 60;
+    document.getElementById("set_skipLock").value = s.skipLockSeconds ?? 15;
     document.getElementById("set_req1").value = s.reqCmd1 ?? "!request";
     document.getElementById("set_req2").value = s.reqCmd2 ?? "!r";
     document.getElementById("set_anyLink").checked = Boolean(s.anyLinkInChat);
@@ -239,7 +240,7 @@ function toggleSettings(show) {
     document.getElementById("set_skip1").value = s.skipCmd1 ?? "!voteskip";
     document.getElementById("set_skip2").value = s.skipCmd2 ?? "!s";
     document.getElementById("set_skipVotes").value = s.skipAfterVotes ?? 7;
-    document.getElementById("set_skipPercent").value = s.skipVotePercent ?? 50;
+    document.getElementById("set_skipPercent").value = s.skipVotePercent ?? 60;
   }
   document.getElementById("settingsModal").classList.toggle("hidden", !show);
 }
@@ -262,8 +263,11 @@ function saveSettings() {
       directVideo: document.getElementById("plat_directVideo").checked,
     },
     maxPlaylistSize: Number(document.getElementById("set_maxSize").value),
+    maxPerUser: Number(document.getElementById("set_maxPerUser").value),
+    maxDurationMinutes: Number(document.getElementById("set_maxDuration").value),
     maxSkipsPerUser: Number(document.getElementById("set_maxSkips").value),
     repeatCooldownMinutes: Number(document.getElementById("set_repeatCooldown").value),
+    skipLockSeconds: Number(document.getElementById("set_skipLock").value),
     reqCmd1: document.getElementById("set_req1").value,
     reqCmd2: document.getElementById("set_req2").value,
     anyLinkInChat: document.getElementById("set_anyLink").checked,
@@ -316,7 +320,7 @@ function mountPlayer(url, state) {
       '<div id="ytPlayerMount" style="flex:1;width:100%;"></div>' +
       '<div style="background:#202225;padding:6px 12px;font-size:12px;display:flex;justify-content:space-between;align-items:center;">' +
       '<span style="color:#9ca3af;">Playing via YouTube Sync</span>' +
-      '<a href="' + watchUrl + '" target="_blank" style="color:#60a5fa;font-weight:600;">Open on YouTube ↗</a>' +
+      '<a href="' + watchUrl + '" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;font-weight:600;">Open on YouTube ↗</a>' +
       '</div></div>';
 
     const initYt = () => {
@@ -394,7 +398,7 @@ function mountPlayer(url, state) {
     return;
   }
 
-  container.innerHTML = '<div style="text-align:center;"><p style="margin-bottom:8px;">Unsupported format:</p><a href="' + escapeHtml(url) + '" target="_blank" style="color:#60a5fa;">' + escapeHtml(url) + '</a></div>';
+  container.innerHTML = '<div style="text-align:center;"><p style="margin-bottom:8px;">Unsupported format:</p><a href="' + escapeHtml(url) + '" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;">' + escapeHtml(url) + '</a></div>';
 }
 
 function attachDirectMediaSync(state, itemId) {
@@ -441,7 +445,6 @@ function renderState(state) {
   badge.className = state.connected ? "badge green" : "badge red";
   document.getElementById("viewerCountBadge").textContent = "👥 " + (state.viewerCount || 1);
   document.getElementById("closedBanner").classList.toggle("hidden", state.isOpen);
-  document.getElementById("manualAddBox").classList.toggle("hidden", !isHost && !state.isOpen);
 
   const empty = document.getElementById("emptyState");
   const player = document.getElementById("playerContainer");
@@ -467,7 +470,7 @@ function renderState(state) {
   const skipCmd = (state.settings && (state.settings.skipCmd2 || state.settings.skipCmd1)) || "!s";
   document.getElementById("voteSkipLabel").textContent = "Skip votes (" + skipCmd + ")";
   const threshold = state.skipThreshold || state.settings.skipAfterVotes;
-  document.getElementById("voteSkipBadge").textContent = state.current ? state.skipVotesCount + "/" + threshold : "0/0";
+  updateSkipDisplay();
   document.getElementById("voteSkipBtn").classList.toggle(
     "hidden",
     !(state.current && state.settings.allowVoteSkip && state.settings.showVoteSkipBtn)
@@ -489,7 +492,6 @@ function renderList() {
     container.innerHTML = '<div style="color:#6b7280;text-align:center;margin-top:24px;">Empty</div>';
     return;
   }
-  const myIds = getMyItemIds();
   container.innerHTML = items.map((item, idx) => {
     const ytId = getYouTubeId(item.url);
     const thumbUrl = item.thumbnail || (ytId ? "https://i.ytimg.com/vi/" + ytId + "/mqdefault.jpg" : "");
@@ -508,15 +510,13 @@ function renderList() {
         : "";
       const delBtn = '<button class="btn-gray" style="padding:2px 6px;font-size:11px;" onclick="sendHostAction(\'remove_item\',{id:\'' + id + '\'})">✕</button>';
       controls = '<div style="display:flex;gap:3px;flex-shrink:0;">' + upBtn + downBtn + delBtn + '</div>';
-    } else if (!isHost && activeTab === "playlist" && myIds.includes(item.id)) {
-      controls = '<button class="btn-gray" style="padding:2px 6px;font-size:11px;flex-shrink:0;" onclick="removeOwnItem(\'' + id + '\')">✕</button>';
     } else if (isHost && activeTab === "history") {
       controls = '<button class="btn-blue" style="padding:3px 8px;font-size:11px;flex-shrink:0;" onclick="sendHostAction(\'play_from_history\',{id:\'' + id + '\'})">▶</button>';
     }
 
     return '<div class="item">' + thumb +
       '<div style="min-width:0;flex:1;">' +
-      '<div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (idx + 1) + '. ' + escapeHtml(item.title) + '</div>' +
+      '<a class="item-title" href="' + escapeHtml(item.url) + '" target="_blank" rel="noopener noreferrer">' + (idx + 1) + '. ' + escapeHtml(item.title) + '</a>' +
       '<div style="font-size:11px;color:#9ca3af;margin-top:3px;">Requested by <span style="color:#d1d5db;">' + escapeHtml(item.requestedBy) + '</span></div>' +
       '</div>' + controls + '</div>';
   }).join("");
